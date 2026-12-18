@@ -1,0 +1,9 @@
+export const DEMO_DATABASE_NAME = "ac-mtaani-vms-investor-demo-local";
+export const DEMO_INSTANCE_ID = "acm-vms-investor-demo-v1";
+export const DEMO_MARKER = "acm-vms-investor-demo-v1";
+export const DEMO_COORDINATOR_ID = "00000000-0000-4000-8000-000000000002";
+export const DEMO_SESSION_ID = "00000000-0000-4000-8000-000000000001";
+export const DEMO_RESET_CONFIRMATION = "RESET ACM VMS DEMO";
+export const DEMO_SESSION_CAPACITY = 12;
+export const DEMO_DATABASE_APPLICATION_ID = 1094931780;
+export const DEMO_API_URL = "http://localhost:8787";

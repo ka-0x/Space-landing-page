@@ -1,5 +1,6 @@
 import curatedKnowledge from "./knowledge-curated.js";
 import liveKnowledge from "./knowledge-live.js";
+import { handleVms } from "./vms.js";
 
 const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 const MAX_BODY_BYTES = 32000;
@@ -58,6 +59,23 @@ function jsonResponse(body, status, origin) {
     headers.set("Access-Control-Max-Age", "86400");
   }
   return new Response(JSON.stringify(body), { status, headers });
+}
+
+function withSecurityHeaders(response) {
+  const headers = new Headers(response.headers);
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("X-Frame-Options", "DENY");
+  headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=(), magnetometer=(), gyroscope=()");
+  headers.set(
+    "Content-Security-Policy",
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://american-spaces-chat-api.american-corner-mtaani.workers.dev https://american-spaces-chat-api-staging.american-corner-mtaani.workers.dev http://localhost:* http://127.0.0.1:*; frame-src https://www.google.com https://maps.google.com; frame-ancestors 'none'; base-uri 'self'; object-src 'none'",
+  );
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }
 
 function allowedOrigin(request, env) {
@@ -296,16 +314,26 @@ async function handleChat(request, env, origin) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname.startsWith("/api/vms/")) {
+      return withSecurityHeaders(await handleVms(request, env));
+    }
     const origin = allowedOrigin(request, env);
 
     if (request.method === "GET" && url.pathname === "/healthz") {
-      return jsonResponse({ ok: true, model: MODEL, knowledgeDocuments: knowledge.length }, 200, origin);
+      return withSecurityHeaders(
+        jsonResponse({ ok: true, model: MODEL, knowledgeDocuments: knowledge.length }, 200, origin),
+      );
     }
-    if (url.pathname !== "/api/chat") return jsonResponse({ error: "not_found" }, 404, origin);
+    if (env.ASSETS && request.method === "GET") {
+      return withSecurityHeaders(await env.ASSETS.fetch(request));
+    }
+    if (url.pathname !== "/api/chat") {
+      return withSecurityHeaders(jsonResponse({ error: "not_found" }, 404, origin));
+    }
 
-    if (!origin) return jsonResponse({ error: "origin_not_allowed" }, 403, null);
+    if (!origin) return withSecurityHeaders(jsonResponse({ error: "origin_not_allowed" }, 403, null));
     if (request.method === "OPTIONS") {
-      return new Response(null, {
+      return withSecurityHeaders(new Response(null, {
         status: 204,
         headers: {
           "Access-Control-Allow-Origin": origin,
@@ -314,9 +342,11 @@ export default {
           "Access-Control-Max-Age": "86400",
           "Vary": "Origin",
         },
-      });
+      }));
     }
-    if (request.method !== "POST") return jsonResponse({ error: "method_not_allowed" }, 405, origin);
-    return handleChat(request, env, origin);
+    if (request.method !== "POST") {
+      return withSecurityHeaders(jsonResponse({ error: "method_not_allowed" }, 405, origin));
+    }
+    return withSecurityHeaders(await handleChat(request, env, origin));
   },
 };

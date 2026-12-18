@@ -155,6 +155,59 @@ The chatbot backend is deployed independently using **Cloudflare Workers**.
 
 Frontend-only changes generally do not require a new Worker deployment. Changes to the Worker source code or configuration must be deployed separately.
 
+### Visitor Management
+
+The visitor check-in page is `visitor.html`; the staff dashboard is `staff/dashboard.html`. Use `chatbot/config.staging.js` and `chatbot/worker/wrangler.staging.toml` for explicitly authorized staging work. Keep production Worker configuration, databases, secrets, and deployments untouched. Local tests must not contact Cloudflare.
+
+Run the isolated local checks from `chatbot/worker` with `npm test` and `python3 tests/migration_integrity_test.py`. These tests use fictional data and SQLite or mocked D1; they do not provision or connect to Cloudflare.
+
+#### VMS feature completion matrix
+
+| Area | Status | Evidence and limitations |
+|---|---|---|
+| Visitor registration, PIN sign-in, check-in/out, session handling | READY | D1-backed; protected by visitor sessions, paired kiosk and live QR rules. Staging browser acceptance covers first-time registration/check-in, checkout, returning PIN sign-in, and a second check-in/checkout. |
+| Kiosk provisioning, pairing, revocation and QR rotation | READY WITH LIMITATIONS | Server-side sessions and short-lived single-use pairing. Verified on the staging Worker origin in the integrated browser; target iPad Safari behavior still needs on-device verification. Not proof of physical presence. |
+| Visitor requests and staff follow-up | READY | Session-owned submissions; safe retry/idempotency; role-checked updates, history and audit. Responses are recorded only and are not emailed or messaged. |
+| Staff accounts and role enforcement | READY | Coordinator account-management UI; Secretary and Coordinator boundaries enforced by API. Staging accounts are synthetic demo accounts. |
+| Staff attendance | READY WITH LIMITATIONS | Staging browser acceptance covers clock-in/out, own records, Coordinator team review, and an audited correction to a second synthetic staff account. Schedule/holiday policy needs operational review; attendance records are not a payroll system. |
+| Programme events and participation | READY WITH LIMITATIONS | Staging browser acceptance covers Coordinator event create/edit/publish, visitor listing and registration, and Coordinator attendance marking. This is separate from the static website Events section; they are not synchronized. Synthetic test events are explicitly labelled. |
+| Operational reports and audit review | READY WITH LIMITATIONS | Coordinator-only live D1 aggregates and recent audit events were verified in staging, including updates from event participation and attendance correction; Secretary access is denied. Dates are labelled UTC for visit counts and Africa/Nairobi for attendance; staging and synthetic activity must not be presented as real operational statistics. No export or historical trend dashboard is provided. |
+| Notifications, email/SMS and visitor self-service PIN recovery | NOT READY | Request responses do not send messages. PIN recovery is intentionally unavailable; visitors must ask reception for assistance. |
+
+Visitors with an active session can submit a request from the visit-status page. Requests are stored in `visitor_requests`, with staff activity in `visitor_request_events`. Submissions include an idempotency key so safe retries return the original request rather than creating duplicate requests. Secretaries and Coordinators can review requests, change status, add internal notes, and record a response. Only Coordinators can assign work or escalate priority. History records the actor identity and role. Internal notes and recorded responses are staff-only; recording a response does not send an email or message. Migrations `0008_visitor_requests.sql`, `0009_visitor_request_history_actions.sql`, and `0010_request_idempotency_actor_roles.sql` provide the request and history schema.
+
+Kiosk devices are provisioned by a Coordinator with a short-lived, single-use pairing code. Pairing creates a server-side session and an `HttpOnly`, `Secure`, `SameSite=Strict` cookie; no reusable kiosk secret belongs in frontend configuration. Kiosk pairing, status authentication, provisioning, and device revocation fail closed unless the page and API have the exact same origin. A missing `Origin` on the status GET is not treated as proof of kiosk identity: the page reports unpaired and clears the kiosk cookie. Cross-origin `workers.dev` and GitHub Pages arrangements fail closed because browsers may block third-party cookies. Staging pairing was browser-tested on the staging Worker origin; target iPad Safari must still be verified before an on-site presentation. The kiosk/QR workflow is not cryptographic proof of physical presence.
+
+The staff bootstrap helper creates password-hash SQL in a restricted temporary directory outside the repository and does not execute it. Review its output and target before any use; after an approved use, remove it with `node chatbot/worker/provision-staff.mjs --cleanup <exact-output-path>`. Cleanup accepts only the recognized generated SQL path in its private temporary directory and refuses unexpected files. The helper validates configuration names and UUID format but cannot independently verify a database ID against Cloudflare. Use fictional `Staging Test` identities only.
+
+Visitor kiosk sessions expire after 15 minutes of inactivity and 12 hours absolute lifetime. Staff sessions expire after 30 minutes of inactivity and 12 hours absolute lifetime. Staff authentication locks an account for 15 minutes after five failed attempts and locks an IP hash for 15 minutes after 30 login requests in a 15-minute window; stale IP hashes are cleaned up on a subsequent login attempt after 24 hours.
+
+### Migration 0003 read-only preflight
+
+An authorised local SQLite copy can be checked without applying migrations or modifying the copy:
+
+```bash
+python3 chatbot/worker/tools/migration_0003_preflight.py \
+  --database /absolute/path/to/authorised-copy.sqlite \
+  --output preflight-report
+```
+
+The checker opens the database with SQLite URI `mode=ro` and `PRAGMA query_only=ON`. It reports `BLOCKED` for confirmed migration constraints or integrity risks, `REVIEW REQUIRED` for schema drift or an unknown/partial migration state, and `READY FOR HUMAN APPROVAL` only when the implemented checks pass and the schema matches the expected pre-0003 state. It can generate unique report filenames but never repairs records or silently overwrites explicitly named reports.
+
+`READY FOR HUMAN APPROVAL` is not migration approval. Do not interpret it as permission to apply Migration 0003. A verified backup, restore test, migration review, and explicit human approval are still required.
+
+Exit codes are `0` only for `READY FOR HUMAN APPROVAL`, `1` for `BLOCKED` or `REVIEW REQUIRED`, and `2` when the database or reports cannot be accessed safely.
+
+QR tokens are reusable by multiple visitors within their valid session and expire after 15 minutes by default. Rotating a token revokes the previous token; closing a session revokes its tokens. Staff approve visitor registrations in person; this does not independently verify phone ownership. Visitor registration is limited to 30 attempts per client IP and five attempts per normalized phone number per 15-minute window using `PASSKEY_AUTH_RATE_LIMIT_KEY`. PIN recovery, media-release policy, and visitor-data retention remain organisational approval decisions.
+
+Passkey authentication options use discoverable credentials so the unauthenticated options response does not disclose registered credential identifiers. The Worker issues the same options shape for unknown, non-passkey, and passkey-enabled phone numbers; registration therefore requires discoverable credentials. Configure `PASSKEY_AUTH_RATE_LIMIT_KEY` as a Worker secret with at least 32 characters before enabling the passkey options endpoint. It is used to HMAC normalized phone numbers and client IPs for persistent throttling (five requests per phone and 30 per IP per 15-minute window); expired throttle records are pruned on requests and a database trigger caps this table at 50,000 rows. Migration `0005_passkey_auth_throttles.sql` is part of the staging migration history. Local tests never apply remote migrations or configure Worker secrets.
+
+See [VMS_INVESTOR_DEMO.md](./VMS_INVESTOR_DEMO.md) for the staging walkthrough, demo usernames, safe synthetic-data preparation and limitations. See [VMS_ACCEPTANCE_MATRIX.md](./VMS_ACCEPTANCE_MATRIX.md) for the independent staging audit results and follow-up items.
+
+Visitors whose older non-discoverable passkey cannot sign in can authenticate with their PIN and add a new discoverable passkey from their visit-status screen. Adding one does not remove existing passkeys; removal remains an explicit visitor action.
+
+Staff manual check-out requires a trimmed, non-empty reason of at most 500 characters. The reason is written to the existing `audit_logs.reason` field alongside the staff actor and visit; the Worker batches the conditional visit update and audit insert. Real D1 transaction behavior still requires verification in an approved staging environment.
+
 ## Contributing
 
 Contributions that improve accessibility, usability, responsiveness, reliability, and the overall visitor experience are welcome.

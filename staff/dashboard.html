@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Staff Dashboard | American Corner Mtaani</title>
+  <link rel="stylesheet" href="../vms.css">
+  <link rel="stylesheet" href="dashboard.css">
+</head>
+<body class="staff-body">
+  <main class="staff-shell">
+    <p id="vms-demo-banner" hidden style="padding:10px 14px;border-radius:8px;background:#fff2cc;color:#684d00;font-weight:700;text-align:center">
+      DEMO — synthetic data only · local database
+    </p>
+    <section class="staff-login vms-card" id="staff-login">
+      <p class="vms-eyebrow">AUTHORISED STAFF</p>
+      <h1>Sign in to the dashboard</h1>
+      <label>Username<input id="staff-username" autocomplete="username"></label>
+      <label>Password<input id="staff-password" type="password" autocomplete="current-password"></label>
+      <button type="button" class="vms-primary" id="staff-login-button">SIGN IN</button>
+      <p class="staff-warning" id="staff-login-error" role="alert" hidden></p>
+    </section>
+
+    <section class="staff-dashboard" id="staff-dashboard" hidden>
+      <header class="staff-header">
+        <div>
+          <p class="vms-eyebrow">VISITOR MANAGEMENT</p>
+          <h1>Staff Dashboard</h1>
+        </div>
+        <div class="staff-user">
+          <span id="staff-name"></span>
+          <button type="button" class="vms-text" id="staff-logout">Sign out</button>
+        </div>
+      </header>
+
+      <section class="staff-metrics" aria-label="Occupancy summary">
+        <article><small>Inside now</small><strong id="occupancy">0</strong></article>
+        <article><small>Available</small><strong id="available">0</strong></article>
+        <article><small>Visitors today</small><strong id="today">0</strong></article>
+        <article><small>First-time today</small><strong id="first-today">0</strong></article>
+      </section>
+
+      <div class="staff-grid">
+        <section class="staff-panel staff-span" id="staff-management" hidden aria-labelledby="staff-management-heading">
+          <h2 id="staff-management-heading">Staff Management</h2>
+          <p>Manage Secretary accounts and review account activity.</p>
+          <div class="staff-admin-toolbar">
+            <button type="button" class="vms-primary" id="create-staff-toggle">
+              Create Staff Account
+            </button>
+          </div>
+          <form id="create-staff-form" class="staff-account-form" hidden>
+            <h3>Create Secretary Account</h3>
+            <div class="staff-account-form-grid">
+              <label>Full name
+                <input id="create-staff-name" name="name" autocomplete="name" maxlength="120" required>
+              </label>
+              <label>Username
+                <input
+                  id="create-staff-username"
+                  name="username"
+                  autocomplete="off"
+                  minlength="3"
+                  maxlength="100"
+                  pattern="[A-Za-z0-9][A-Za-z0-9._-]{2,99}"
+                  required
+                >
+              </label>
+              <label>Initial password
+                <input
+                  id="create-staff-password"
+                  name="password"
+                  type="password"
+                  autocomplete="new-password"
+                  minlength="12"
+                  maxlength="200"
+                  required
+                >
+              </label>
+              <label>Confirm password
+                <input
+                  id="create-staff-confirm-password"
+                  name="confirmPassword"
+                  type="password"
+                  autocomplete="new-password"
+                  minlength="12"
+                  maxlength="200"
+                  required
+                >
+              </label>
+            </div>
+            <p class="staff-admin-form-error" id="create-staff-error" role="alert" hidden></p>
+            <div class="staff-admin-form-actions">
+              <button type="submit" class="vms-primary" id="create-staff-submit">Create Secretary</button>
+              <button type="button" class="vms-secondary" id="create-staff-cancel">Cancel</button>
+            </div>
+          </form>
+          <div id="staff-management-message" class="staff-directory-status" role="status" aria-live="polite"></div>
+          <div id="staff-directory-status" class="staff-directory-status" role="status" aria-live="polite"></div>
+          <div class="staff-table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Username</th>
+                  <th>Role</th>
+                  <th>Status</th>
+                  <th>Created</th>
+                  <th>Updated</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="staff-directory-table"></tbody>
+            </table>
+          </div>
+          <button type="button" class="vms-secondary" id="staff-directory-action" hidden>
+            Load more staff
+          </button>
+          <section id="staff-account-activity" class="staff-account-activity" hidden aria-labelledby="staff-account-activity-heading">
+            <header class="staff-account-activity-header">
+              <h3 id="staff-account-activity-heading">Account activity</h3>
+              <button type="button" class="vms-text" id="staff-account-activity-close">Close</button>
+            </header>
+            <p id="staff-account-activity-status" role="status" aria-live="polite"></p>
+            <ul id="staff-account-activity-list"></ul>
+            <button type="button" class="vms-secondary" id="staff-account-activity-action" hidden>
+              Load more activity
+            </button>
+          </section>
+        </section>
+
+        <section class="staff-panel staff-span" aria-labelledby="attendance-heading">
+          <h2 id="attendance-heading">My staff attendance</h2>
+          <p>Clock events use server time; scheduled hours and dates use Africa/Nairobi.</p>
+          <div class="staff-actions">
+            <button type="button" id="attendance-clock-in">Clock in</button>
+            <button type="button" id="attendance-clock-out">Clock out</button>
+            <button type="button" id="attendance-refresh">Refresh my records</button>
+          </div>
+          <p id="attendance-status" role="status" aria-live="polite"></p>
+          <ul id="my-attendance-list"></ul>
+          <div id="coordinator-attendance" hidden>
+            <h3>Open staff attendance</h3>
+            <p>Coordinator-only review and correction. Corrections require a reason and are audited.</p>
+            <button type="button" class="vms-secondary" id="attendance-team-refresh">Refresh team</button>
+            <p id="team-attendance-status" role="status" aria-live="polite"></p>
+            <div id="team-attendance-list"></div>
+          </div>
+        </section>
+
+        <section class="staff-panel staff-span coordinator-only" id="programme-management" hidden aria-labelledby="programme-heading">
+          <h2 id="programme-heading">Programmes and events</h2>
+          <p>Create, edit and publish events. Synthetic demonstration items must be labelled “DEMO —”.</p>
+          <form id="programme-form" class="staff-account-form">
+            <input id="programme-id" type="hidden">
+            <div class="staff-account-form-grid">
+              <label>Title
+                <input id="programme-title" maxlength="120" required>
+              </label>
+              <label>Location
+                <input id="programme-location" maxlength="160" required>
+              </label>
+              <label>Starts (UTC)
+                <input id="programme-starts" type="datetime-local" required>
+              </label>
+              <label>Ends (UTC)
+                <input id="programme-ends" type="datetime-local" required>
+              </label>
+              <label>Status
+                <select id="programme-status">
+                  <option value="DRAFT">Draft</option>
+                  <option value="PUBLISHED">Published</option>
+                  <option value="CANCELLED">Cancelled</option>
+                </select>
+              </label>
+              <label class="staff-checkbox">
+                <input id="programme-synthetic" type="checkbox">
+                Synthetic demo record
+              </label>
+            </div>
+            <label>Description
+              <textarea id="programme-description" maxlength="1000" rows="3" required></textarea>
+            </label>
+            <div class="staff-admin-form-actions">
+              <button type="submit" class="vms-primary" id="programme-save">Save event</button>
+              <button type="button" class="vms-secondary" id="programme-new">Clear form</button>
+            </div>
+          </form>
+          <p id="programme-status-message" role="status" aria-live="polite"></p>
+          <div id="staff-programme-list"></div>
+          <section id="programme-participants" hidden aria-labelledby="programme-participants-heading">
+            <h3 id="programme-participants-heading">Participation</h3>
+            <ul id="programme-participant-list"></ul>
+          </section>
+        </section>
+
+        <section class="staff-panel staff-span coordinator-only" id="reports-panel" hidden aria-labelledby="reports-heading">
+          <header class="staff-request-header">
+            <div>
+              <h2 id="reports-heading">Operational reports and audit</h2>
+              <p>Live aggregates from staging records. Visit totals use UTC dates; staff attendance uses Nairobi dates.</p>
+            </div>
+            <button type="button" class="vms-secondary" id="reports-refresh">Refresh reports</button>
+          </header>
+          <p id="reports-status" role="status" aria-live="polite"></p>
+          <div id="reports-summary" class="staff-request-overview"></div>
+          <div class="staff-account-form-grid">
+            <section>
+              <h3>Visits by day</h3>
+              <ul id="reports-visits"></ul>
+            </section>
+            <section>
+              <h3>Requests by status</h3>
+              <ul id="reports-requests"></ul>
+            </section>
+          </div>
+          <h3>Recent audit activity</h3>
+          <ul id="reports-audit" class="staff-request-history"></ul>
+        </section>
+
+        <section class="staff-panel">
+          <h2>Access control</h2>
+          <div class="staff-state" id="session-state">Session: loading</div>
+          <div class="staff-actions">
+            <button type="button" id="open-session">Open</button>
+            <button type="button" id="pause-session">Pause</button>
+            <button type="button" id="close-session">Close</button>
+          </div>
+          <label>Maximum capacity<input id="capacity" type="number" min="1" max="10000"></label>
+          <label>Full message<input id="full-message"></label>
+          <label>Paused message<input id="paused-message"></label>
+          <button type="button" class="vms-primary" id="save-settings">SAVE SETTINGS</button>
+          <button type="button" class="vms-secondary" id="rotate-qr">OPEN QR SESSION</button>
+          <div id="coordinator-kiosk-controls" hidden>
+            <label>Kiosk name<input id="kiosk-name" placeholder="Mtaani iPad"></label>
+            <button type="button" class="vms-secondary" id="provision-kiosk">CREATE ONE-TIME IPAD PAIRING</button>
+            <small id="kiosk-result" aria-live="polite"></small>
+            <div id="kiosk-list" aria-live="polite"></div>
+          </div>
+          <div id="qr-result" hidden>
+            <canvas id="qr-canvas" aria-label="Active visitor check-in QR code"></canvas>
+            <small id="qr-url"></small>
+          </div>
+        </section>
+
+        <section class="staff-panel">
+          <h2>Visitor assistance</h2>
+          <label>Search visitors<input id="visitor-search" placeholder="Name or phone"></label>
+          <button type="button" class="vms-secondary" id="visitor-search-button">SEARCH</button>
+          <div class="staff-table-wrap">
+            <table>
+              <thead><tr><th>Name</th><th>Phone</th><th>Phone verification</th><th>Status</th><th>Action</th></tr></thead>
+              <tbody id="visitor-table"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="staff-panel staff-span" id="staff-requests-panel" aria-labelledby="staff-requests-heading">
+          <header class="staff-request-header">
+            <div>
+              <h2 id="staff-requests-heading">Visitor requests</h2>
+              <p>Review incoming questions and record follow-up in the system.</p>
+            </div>
+            <button type="button" class="vms-secondary" id="staff-requests-refresh">Refresh requests</button>
+          </header>
+          <div class="staff-request-overview" aria-label="Request overview">
+            <span id="request-open-count">Open: —</span>
+            <span id="request-follow-up-count">Needs follow-up: —</span>
+            <span id="request-high-priority-count">High priority: —</span>
+          </div>
+          <div class="staff-request-toolbar">
+            <label for="request-status-filter">Filter by status</label>
+            <select id="request-status-filter">
+              <option value="">All statuses</option>
+              <option value="OPEN">Open</option>
+              <option value="ASSIGNED">Assigned</option>
+              <option value="IN_PROGRESS">In progress</option>
+              <option value="RESOLVED">Resolved</option>
+              <option value="CLOSED">Closed</option>
+            </select>
+          </div>
+          <p id="request-list-status" class="staff-directory-status" role="status" aria-live="polite"></p>
+          <div class="staff-table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Visitor</th>
+                  <th>Subject</th>
+                  <th>Type</th>
+                  <th>Status</th>
+                  <th>Priority</th>
+                  <th>Updated</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="staff-request-table"></tbody>
+            </table>
+          </div>
+          <button type="button" class="vms-secondary" id="staff-requests-more" hidden>Load more requests</button>
+
+          <section id="request-details" class="staff-request-details" hidden aria-labelledby="request-detail-heading">
+            <header class="staff-request-header">
+              <div>
+                <h3 id="request-detail-heading">Request details</h3>
+                <p id="request-detail-status" role="status" aria-live="polite"></p>
+              </div>
+              <button type="button" class="vms-text" id="request-detail-close">Close details</button>
+            </header>
+            <dl class="staff-request-summary">
+              <div><dt>Visitor</dt><dd id="request-detail-visitor"></dd></div>
+              <div><dt>Contact</dt><dd id="request-detail-phone"></dd></div>
+              <div><dt>Type</dt><dd id="request-detail-type"></dd></div>
+              <div><dt>Priority</dt><dd id="request-detail-priority"></dd></div>
+              <div><dt>Submitted</dt><dd id="request-detail-created"></dd></div>
+              <div><dt>Assigned to</dt><dd id="request-detail-assignee"></dd></div>
+            </dl>
+            <h4 id="request-detail-subject"></h4>
+            <p id="request-detail-description" class="staff-request-description"></p>
+            <div class="staff-request-actions">
+              <label>Status
+                <select id="request-detail-status-select">
+                  <option value="OPEN">Open</option>
+                  <option value="ASSIGNED">Assigned</option>
+                  <option value="IN_PROGRESS">In progress</option>
+                  <option value="RESOLVED">Resolved</option>
+                  <option value="CLOSED">Closed</option>
+                </select>
+              </label>
+              <button type="button" class="vms-primary" id="request-status-save">Save status</button>
+              <div id="request-coordinator-controls" hidden>
+                <label>Assign to
+                  <select id="request-assignment-select"></select>
+                </label>
+                <button type="button" class="vms-secondary" id="request-assignment-save">Save assignment</button>
+                <button type="button" class="vms-secondary" id="request-escalate">Escalate priority</button>
+              </div>
+            </div>
+            <div class="staff-request-follow-up">
+              <form id="request-note-form">
+                <label>Internal note (staff only)
+                  <textarea id="request-note" maxlength="1000" rows="3" required></textarea>
+                </label>
+                <button type="submit" class="vms-secondary" id="request-note-submit">Add internal note</button>
+              </form>
+              <form id="request-response-form">
+                <label>Response recorded for the visitor
+                  <textarea id="request-response" maxlength="2000" rows="3" required></textarea>
+                </label>
+                <p class="staff-request-hint">This records a response in the system; it does not send an email or message.</p>
+                <button type="submit" class="vms-secondary" id="request-response-submit">Record response</button>
+              </form>
+            </div>
+            <h4>Request history</h4>
+            <ol id="request-event-history" class="staff-request-history"></ol>
+          </section>
+        </section>
+
+        <section class="staff-panel staff-span">
+          <h2>Inside now</h2>
+          <div class="staff-table-wrap">
+            <table>
+              <thead><tr><th>Name</th><th>Phone</th><th>Check-in</th><th>Action</th></tr></thead>
+              <tbody id="active-table"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="staff-panel staff-span">
+          <h2>Recent activity</h2>
+          <div class="staff-table-wrap">
+            <table>
+              <thead><tr><th>Name</th><th>Status</th><th>Check-in</th><th>Check-out</th></tr></thead>
+              <tbody id="activity-table"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+      <div class="staff-toast" id="staff-toast" role="status" aria-live="polite" hidden></div>
+    </section>
+  </main>
+
+  <script src="../chatbot/config.js"></script>
+  <script>
+    document.getElementById("vms-demo-banner").hidden = !window.AMERICAN_SPACES_DEMO_MODE;
+  </script>
+  <script src="dashboard.bundle.js"></script>
+</body>
+</html>

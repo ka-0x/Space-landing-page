@@ -7,5 +7,12 @@ workers_dev = true
 binding = "AI"
 remote = true
 
+[[d1_databases]]
+binding = "VMS_DB"
+database_name = "ac-mtaani-vms"
+database_id = "replace-after-d1-provisioning"
+
 [vars]
 ALLOWED_ORIGINS = "https://ka-0x.github.io,https://cordoe.github.io,http://localhost:8000,http://127.0.0.1:8000"
+WEBAUTHN_RP_ID = "ka-0x.github.io"
+WEBAUTHN_RP_NAME = "American Corner Mtaani"

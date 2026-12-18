@@ -1,3 +1,7 @@
 .DS_Store
 Thumbs.db
 node_modules/
+.staging-site/
+.local-certs/
+.staging-secrets/
+.env.staging.local
