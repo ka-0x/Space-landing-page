@@ -1,0 +1,126 @@
+:root {
+  --navy: #3c3b6e;
+  --navy-deep: #202044;
+  --red: #b22234;
+  --soft: #f4f4fa;
+  --ink: #25253f;
+  --line: #dedeea;
+  --white: #fff;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  background: radial-gradient(circle at top, #5a5992 0, var(--navy-deep) 58%);
+  color: var(--ink);
+  font-family: "DM Sans", Inter, system-ui, sans-serif;
+}
+button, input, select, textarea { font: inherit; }
+button:focus-visible, input:focus-visible, select:focus-visible {
+  outline: 3px solid #e5aeb7;
+  outline-offset: 3px;
+}
+.vms-shell {
+  min-height: 100vh;
+  display: grid;
+  place-content: center;
+  gap: 18px;
+  padding: 18px;
+}
+.vms-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: #fff;
+}
+.vms-brand div { display: grid; }
+.vms-brand strong { font-family: "Manrope", sans-serif; }
+.vms-brand small { opacity: .78; }
+.vms-logo {
+  width: 48px;
+  height: 48px;
+  border: 3px solid #fff;
+  border-radius: 50%;
+  background: #fff url("logo.jpg") center/cover no-repeat;
+  box-shadow: 0 8px 24px rgba(0,0,0,.22);
+}
+.vms-card {
+  width: min(560px, calc(100vw - 36px));
+  max-height: calc(100vh - 130px);
+  overflow-y: auto;
+  border-radius: 24px;
+  background: #fff;
+  box-shadow: 0 24px 70px rgba(10,10,35,.32);
+  padding: clamp(22px, 5vw, 42px);
+}
+.vms-card h1 {
+  margin: 6px 0 12px;
+  color: var(--navy-deep);
+  font-family: "Manrope", sans-serif;
+  line-height: 1.12;
+}
+.vms-eyebrow {
+  margin: 0;
+  color: var(--red);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: .14em;
+}
+.vms-actions { display: grid; gap: 12px; margin-top: 24px; }
+.vms-card label {
+  display: grid;
+  gap: 7px;
+  margin: 14px 0;
+  color: var(--navy-deep);
+  font-size: 14px;
+  font-weight: 700;
+}
+.vms-card input, .vms-card select, .vms-card textarea {
+  width: 100%;
+  min-height: 52px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--ink);
+  padding: 10px 12px;
+}
+.vms-card textarea { resize: vertical; }
+.vms-card .vms-check {
+  grid-template-columns: 24px 1fr;
+  align-items: center;
+  font-weight: 500;
+}
+.vms-check input { min-height: 24px; width: 24px; }
+.vms-primary, .vms-secondary, .vms-danger, .vms-text, .vms-back {
+  min-height: 52px;
+  border-radius: 10px;
+  border: 0;
+  font-weight: 800;
+  cursor: pointer;
+}
+.vms-primary { width: 100%; background: var(--red); color: #fff; }
+.vms-secondary { width: 100%; background: var(--navy); color: #fff; }
+.vms-danger { width: 100%; background: #8f1d2b; color: #fff; }
+.vms-text { width: 100%; background: transparent; color: var(--navy); text-decoration: underline; }
+.vms-back { min-height: 36px; background: transparent; color: var(--navy); }
+.vms-help { margin: -6px 0 14px; color: #68677d; font-size: 13px; }
+.vms-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 36px);
+  border-radius: 10px;
+  background: var(--navy-deep);
+  color: #fff;
+  padding: 12px 16px;
+  text-align: center;
+  box-shadow: 0 12px 30px rgba(0,0,0,.28);
+}
+@media (max-width: 620px), (max-height: 700px) {
+  .vms-shell { place-content: start center; padding-top: 12px; }
+  .vms-brand { position: sticky; top: 0; z-index: 2; }
+  .vms-card { max-height: calc(100vh - 92px); border-radius: 18px; }
+}

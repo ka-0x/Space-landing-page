@@ -1,0 +1,187 @@
+# American Corner Mtaani
+
+**Create. Connect. Collaborate.**
+
+The official website for **American Corner Mtaani**, a community-focused
+space for learning, creativity, technology, and collaboration in
+Nairobi, Kenya.
+
+The website helps visitors discover the Corner, explore its programmes
+and events, find opportunities to participate, and get answers through
+an integrated AI-assisted chatbot.
+
+```{=html}
+<p align="center">
+```
+`<a href="https://ka-0x.github.io/Space-landing-page/">`{=html}`<strong>`{=html}Visit
+the live website`</strong>`{=html}`</a>`{=html}
+```{=html}
+</p>
+```
+
+------------------------------------------------------------------------
+
+## About American Corner Mtaani
+
+American Corner Mtaani is a vibrant hub for innovation and learning,
+powered by the **U.S. Embassy Nairobi** and hosted by the **Kenya
+National Library Service (KNLS)**. The partnership connects the
+community with global opportunities, resources, and local expertise.
+
+The Corner's work is centred on:
+
+-   **Create** --- encouraging creativity, innovation, and hands-on
+    exploration.
+-   **Connect** --- bringing people together with communities, networks,
+    and opportunities.
+-   **Collaborate** --- supporting shared learning, projects, and
+    meaningful partnerships.
+
+## About this website
+
+This project provides a welcoming digital entry point to American Corner
+Mtaani. It is designed to make information easy to discover on both
+desktop and mobile devices.
+
+### Key features
+
+-   **Landing page:** introduces American Corner Mtaani and its purpose.
+-   **About section:** explains who we are and highlights the Corner's
+    core offerings.
+-   **Programmes and opportunities:** helps visitors discover activities
+    and ways to get involved.
+-   **Events:** presents event information and ways to participate.
+-   **Contact information:** gives visitors a direct way to reach the
+    Corner.
+-   **AI-assisted chatbot:** helps visitors ask questions and find
+    relevant information.
+-   **Responsive interface:** adapts the experience to different screen
+    sizes.
+-   **Visitor-focused navigation:** provides clear routes to important
+    information and actions.
+
+## Technology
+
+The project uses a lightweight web frontend and a separately deployed
+chatbot service.
+
+  Component                       Technology
+  ------------------------------- --------------------
+  Frontend structure              HTML
+  Styling and responsive layout   CSS
+  Client-side interactions        JavaScript
+  Chatbot service                 Cloudflare Workers
+  Source control                  Git and GitHub
+  Website hosting                 GitHub Pages
+
+The frontend and chatbot service are maintained separately. Changes to
+the website's HTML, CSS, or browser-side JavaScript generally do not
+require redeploying the Cloudflare Worker. Changes to the Worker itself
+must be deployed through its own Cloudflare configuration.
+
+## Repository structure
+
+The repository is organised around the website's frontend and chatbot
+service. The main files and directories include:
+
+``` text
+.
+├── index.html              # Main website page and content
+├── styles.css              # Website styling and responsive layouts
+├── main.js                 # Main website interactions
+├── chatbot/
+│   ├── chatbot.js          # Browser-side chatbot interface
+│   └── worker/             # Cloudflare Worker chatbot service
+└── assets/                 # Images and other website assets
+```
+
+Additional files and directories may be present as the project evolves.
+
+## Running the website locally
+
+The frontend is a static website and does not require a build step for
+basic local preview.
+
+1.  Clone the repository:
+
+    ``` bash
+    git clone https://github.com/ka-0x/Space-landing-page.git
+    ```
+
+2.  Enter the project directory:
+
+    ``` bash
+    cd Space-landing-page
+    ```
+
+3.  Open `index.html` in a browser, or serve the directory with a local
+    static-file server.
+
+For example, if Python is installed:
+
+``` bash
+python3 -m http.server 8000
+```
+
+Then open `http://localhost:8000` in your browser.
+
+> **Chatbot note:** The chatbot depends on its separately hosted
+> service. A local preview of the frontend does not, by itself, run the
+> Cloudflare Worker locally.
+
+## Deployment
+
+The public website is hosted with **GitHub Pages**:
+
+-   **Live website:** https://ka-0x.github.io/Space-landing-page/
+-   **Repository:** https://github.com/ka-0x/Space-landing-page
+
+The `main` branch is the deployment source for the published site. After
+committing and pushing changes to `main`, allow GitHub Pages a short
+time to publish the updated website.
+
+The chatbot backend is deployed separately as a Cloudflare Worker.
+Backend changes should be reviewed and deployed independently from
+frontend-only updates.
+
+## Contributing
+
+Contributions that improve the website's accessibility, usability,
+responsiveness, reliability, and clarity are welcome.
+
+Before submitting changes:
+
+1.  Keep changes focused and avoid unrelated modifications.
+2.  Preserve existing content, images, links, and working interactions
+    unless a change is intentional.
+3.  Check the layout at both mobile and desktop widths.
+4.  Test interactive elements, including navigation, buttons, contact
+    actions, and chatbot entry points.
+5.  Review the Git diff before committing.
+6.  Do not commit API keys, tokens, credentials, or other secrets.
+
+A typical Git workflow is:
+
+``` bash
+git checkout -b feature/your-change
+git add <files-you-changed>
+git commit -m "Describe your change"
+git push -u origin feature/your-change
+```
+
+## Project purpose
+
+This website is intended to make American Corner Mtaani's programmes,
+resources, events, and opportunities easier to discover and access. It
+is a digital bridge between the Corner and the people it serves.
+
+------------------------------------------------------------------------
+
+```{=html}
+<p align="center">
+```
+`<strong>`{=html}American Corner Mtaani`</strong>`{=html}`<br>`{=html}
+Create. Connect. Collaborate.
+```{=html}
+</p>
+```

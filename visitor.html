@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Visitor Check-in | American Corner Mtaani</title>
+  <meta name="description" content="Check in or check out at American Corner Mtaani.">
+  <link rel="stylesheet" href="vms.css">
+</head>
+<body>
+  <main class="vms-shell">
+    <p id="vms-demo-banner" hidden style="padding:10px 14px;border-radius:8px;background:#fff2cc;color:#684d00;font-weight:700;text-align:center">
+      DEMO — synthetic data only · local database
+    </p>
+    <header class="vms-brand" aria-label="American Corner Mtaani">
+      <span class="vms-logo" aria-hidden="true"></span>
+      <div>
+        <strong>American Corner Mtaani</strong>
+        <small>Create. Connect. Collaborate.</small>
+      </div>
+    </header>
+
+    <section class="vms-card" id="welcome" aria-labelledby="welcome-title">
+      <p class="vms-eyebrow">VISITOR CHECK-IN</p>
+      <h1 id="welcome-title">Welcome to American Corner Mtaani</h1>
+      <p>How would you like to continue?</p>
+      <div class="vms-actions">
+        <button type="button" class="vms-primary" data-view="register">FIRST-TIME VISITOR</button>
+        <button type="button" class="vms-secondary" data-view="returning">RETURNING VISITOR</button>
+      </div>
+      <button type="button" class="vms-secondary" data-view="pin-setup">FINISH ACCOUNT SETUP</button>
+      <button type="button" class="vms-secondary" data-view="events">UPCOMING PROGRAMMES</button>
+      <details id="kiosk-pairing-panel" class="vms-help">
+        <summary>Set up this iPad</summary>
+        <form id="kiosk-pair-form">
+          <label>One-time pairing code
+            <input id="kiosk-pairing-code" name="pairingCode" autocomplete="one-time-code" maxlength="100" required>
+          </label>
+          <button type="submit" class="vms-secondary">PAIR THIS IPAD</button>
+        </form>
+      </details>
+    </section>
+
+    <section class="vms-card" id="register" aria-labelledby="register-title" hidden>
+      <button type="button" class="vms-back" data-view="welcome">‹ Back</button>
+      <p class="vms-eyebrow">NEW VISITOR</p>
+      <h1 id="register-title">Create your visitor profile</h1>
+      <p class="vms-help">Submit your profile for in-person staff approval. Approval does not independently verify phone ownership. After approval, staff will give you a one-time code to set your private PIN.</p>
+      <form id="register-form" novalidate>
+        <label>Full name<input name="fullName" autocomplete="name" maxlength="120" required></label>
+        <label>Phone number<input name="phone" inputmode="tel" autocomplete="tel" maxlength="24" required></label>
+        <label>Email address (optional)<input name="email" type="email" autocomplete="email" maxlength="160"></label>
+        <label>Age group
+          <select name="ageGroup" required>
+            <option value="">Choose one</option>
+            <option>Under 18</option>
+            <option>18-24</option>
+            <option>25-34</option>
+            <option>35-44</option>
+            <option>45-54</option>
+            <option>55+</option>
+            <option>Prefer not to say</option>
+          </select>
+        </label>
+        <label>Why are you visiting?
+          <select name="visitPurpose" required>
+            <option value="">Choose one</option>
+            <option>General use of the Space</option>
+            <option>Structured program or event</option>
+            <option>Educational advising</option>
+            <option>Technology or maker resources</option>
+            <option>Meeting or collaboration</option>
+            <option>Other</option>
+          </select>
+        </label>
+        <label class="vms-check"><input name="mediaRelease" type="checkbox"> I acknowledge that staff may explain media-release terms if applicable.</label>
+        <button type="submit" class="vms-primary">SUBMIT FOR STAFF VERIFICATION</button>
+      </form>
+    </section>
+
+    <section class="vms-card" id="pin-setup" aria-labelledby="pin-setup-title" hidden>
+      <button type="button" class="vms-back" data-view="welcome">‹ Back</button>
+      <p class="vms-eyebrow">ACCOUNT SETUP</p>
+      <h1 id="pin-setup-title">Set your Visitor PIN</h1>
+      <p class="vms-help">Enter the one-time setup code given to you by staff after they approve your registration in person. The code expires after 15 minutes.</p>
+      <form id="pin-setup-form" novalidate>
+        <label>One-time setup code
+          <input name="setupToken" autocomplete="one-time-code" maxlength="60" required>
+        </label>
+        <label>Choose a Visitor PIN
+          <input name="pin" type="password" inputmode="numeric" minlength="6" maxlength="12" autocomplete="new-password" required>
+        </label>
+        <label>Confirm Visitor PIN
+          <input name="pinConfirm" type="password" inputmode="numeric" minlength="6" maxlength="12" autocomplete="new-password" required>
+        </label>
+        <p class="vms-help">Use 6 to 12 digits. Keep this PIN private. Ask staff for a new code if yours expires.</p>
+        <button type="submit" class="vms-primary">COMPLETE ACCOUNT SETUP</button>
+      </form>
+    </section>
+
+    <section class="vms-card" id="returning" aria-labelledby="returning-title" hidden>
+      <button type="button" class="vms-back" data-view="welcome">‹ Back</button>
+      <p class="vms-eyebrow">RETURNING VISITOR</p>
+      <h1 id="returning-title">Welcome back</h1>
+      <p class="vms-help">Use the phone number and PIN you created on your first visit, or use a registered passkey.</p>
+      <label>Phone number<input id="return-phone" inputmode="tel" autocomplete="tel" required></label>
+      <div id="pin-auth">
+        <label>AC Mtaani Visitor PIN<input id="return-pin" type="password" inputmode="numeric" autocomplete="current-password" required></label>
+        <button type="button" class="vms-primary" id="pin-login">CONTINUE WITH PIN</button>
+      </div>
+      <button type="button" class="vms-secondary" id="passkey-login">CONTINUE WITH PASSKEY</button>
+      <button type="button" class="vms-text" id="recovery-link">Forgot your PIN? Ask reception for help.</button>
+    </section>
+
+    <section class="vms-card" id="status" aria-live="polite" hidden>
+      <p class="vms-eyebrow" id="status-eyebrow">VISIT STATUS</p>
+      <h1 id="status-title">You are checked in</h1>
+      <p id="status-message"></p>
+      <button type="button" class="vms-secondary" id="pin-setup-action" data-view="pin-setup" hidden>FINISH ACCOUNT SETUP</button>
+      <button type="button" class="vms-primary" id="checkin-action" hidden>CHECK IN</button>
+      <button type="button" class="vms-danger" id="checkout-action" hidden>CHECK OUT</button>
+      <button type="button" class="vms-secondary" id="request-action" hidden>SUBMIT A QUESTION OR REQUEST</button>
+      <button type="button" class="vms-secondary" data-view="events">UPCOMING PROGRAMMES</button>
+      <button type="button" class="vms-secondary" id="passkey-register" hidden>ADD A PASSKEY</button>
+      <p class="vms-help" id="passkey-help" hidden>Add a discoverable passkey for future sign-ins. Existing passkeys stay registered unless you revoke them.</p>
+      <button type="button" class="vms-text" id="passkey-revoke" hidden>REVOKE MY PASSKEYS</button>
+      <button type="button" class="vms-text" id="finish-action">Finish</button>
+    </section>
+
+    <section class="vms-card" id="request" aria-labelledby="request-title" hidden>
+      <button type="button" class="vms-back" data-view="status">‹ Back to visit</button>
+      <p class="vms-eyebrow">VISITOR SUPPORT</p>
+      <h1 id="request-title">How can we help?</h1>
+      <p class="vms-help">Submit a question or request for staff. This form records it in the staff dashboard; it does not send an email.</p>
+      <form id="request-form" novalidate>
+        <label>Request type
+          <select name="requestType" required>
+            <option value="">Choose one</option>
+            <option value="GENERAL">General question</option>
+            <option value="PROGRAM">Program or event</option>
+            <option value="ACCESS">Access support</option>
+            <option value="ACCOUNT">Visitor account</option>
+            <option value="OTHER">Other</option>
+          </select>
+        </label>
+        <label>Subject
+          <input name="subject" maxlength="120" required>
+        </label>
+        <label>Details
+          <textarea name="details" maxlength="1000" rows="5" required></textarea>
+        </label>
+        <button type="submit" class="vms-primary" id="request-submit">SUBMIT REQUEST</button>
+      </form>
+    </section>
+
+    <section class="vms-card" id="events" aria-labelledby="events-title" hidden>
+      <button type="button" class="vms-back" data-view="welcome">‹ Back</button>
+      <p class="vms-eyebrow">PROGRAMMES &amp; EVENTS</p>
+      <h1 id="events-title">Programmes and events</h1>
+      <p class="vms-help">Published past and upcoming programme information. Synthetic demonstration items are clearly marked.</p>
+      <p id="visitor-events-status" role="status" aria-live="polite"></p>
+      <div id="visitor-events-list"></div>
+    </section>
+
+    <div class="vms-toast" id="toast" role="status" aria-live="polite" hidden></div>
+  </main>
+
+  <script src="chatbot/config.js"></script>
+  <script>
+    document.getElementById("vms-demo-banner").hidden = !window.AMERICAN_SPACES_DEMO_MODE;
+  </script>
+  <script src="vms/visitor.bundle.js"></script>
+</body>
+</html>
