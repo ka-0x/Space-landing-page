@@ -1627,7 +1627,7 @@ test("credential rotation replaces Coordinator password and all four PINs withou
       assert.equal(newHashes.coordinator.password_iterations, 200000);
       assert.equal(newHashes.pins.length, 4);
       for (const pin of newHashes.pins) {
-        assert.equal(pin.iterations, 120000);
+        assert.equal(pin.iterations, 100000);
         assert.notEqual(
           pin.pin_hash,
           oldHashes.pins.find((oldPin) => oldPin.visitor_id === pin.visitor_id).pin_hash,

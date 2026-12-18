@@ -1615,8 +1615,8 @@ function addTestVisitorAccount(database, pin = "123456") {
   database.visitorPin = {
     visitor_id: database.visitorAccount.id,
     salt: salt.toString("base64url"),
-    pin_hash: pbkdf2Sync(pin, salt, 120_000, 32, "sha256").toString("base64url"),
-    iterations: 120_000,
+    pin_hash: pbkdf2Sync(pin, salt, 100_000, 32, "sha256").toString("base64url"),
+    iterations: 100_000,
     failed_attempts: 0,
     locked_until: null,
   };
@@ -2438,6 +2438,17 @@ test("staff registration approval is role-gated and does not claim phone ownersh
   assert.equal(pinSetup.status, 200);
   assert.equal(visitor.auth_setup_required, 0);
   assert.equal(db.visitorPin.visitor_id, visitor.id);
+  assert.equal(db.visitorPin.iterations, 100_000);
+  assert.equal(
+    db.visitorPin.pin_hash,
+    pbkdf2Sync(
+      "654321",
+      Buffer.from(db.visitorPin.salt, "base64url"),
+      100_000,
+      32,
+      "sha256",
+    ).toString("base64url"),
+  );
   assert.equal(db.auditRows.some((row) =>
     row.action === "visitor.pin_setup_completed" && row.entity_id === visitor.id), true);
   const pinLogin = await handleVms(visitorPinRequest(visitor.phone, "654321"), env);
@@ -2677,6 +2688,98 @@ test("concurrent visitor PIN failures reach and preserve the atomic lockout", as
     200,
   );
   assert.equal(recoveryDb.visitorPin.failed_attempts, 0);
+});
+
+test("visitor PIN login accepts 100000-iteration hashes and preserves generic failures", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const pin = addTestVisitorAccount(db);
+  assert.equal(db.visitorPin.iterations, 100_000);
+
+  const valid = await handleVms(visitorPinRequest("0000001111", pin), env);
+  assert.equal(valid.status, 200);
+  const validBody = await valid.json();
+  assert.equal([500, 503].includes(valid.status), false);
+  assert.doesNotMatch(JSON.stringify(validBody), /error code: (1101|1102)/i);
+  assert.equal(typeof validBody.visitorToken, "string");
+  assert.equal(db.auditEvents.includes("visitor.pin_authenticated"), true);
+  const tokenHash = createHash("sha256").update(validBody.visitorToken).digest("base64url");
+  assert.ok(db.visitorSessions.get(tokenHash));
+  assert.equal(db.visitorSessions.get(tokenHash).revoked_at, null);
+
+  const logout = await handleVms(request("/api/vms/visitor/logout", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${validBody.visitorToken}` },
+    body: {},
+  }), env);
+  assert.equal(logout.status, 200);
+  assert.ok(db.visitorSessions.get(tokenHash).revoked_at);
+
+  const statusAfterLogout = await handleVms(request("/api/vms/status", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${validBody.visitorToken}` },
+    body: {},
+  }), env);
+  assert.equal(statusAfterLogout.status, 404);
+
+  const wrong = await handleVms(visitorPinRequest("0000001111", "654321"), env);
+  assert.equal(wrong.status, 401);
+  const wrongBody = await wrong.json();
+  assert.deepEqual(wrongBody, { error: "invalid_credentials" });
+  assert.equal([500, 503].includes(wrong.status), false);
+  assert.doesNotMatch(JSON.stringify(wrongBody), /error code: (1101|1102)/i);
+  assert.equal(db.visitorPin.failed_attempts, 1);
+  assert.equal(db.auditEvents.includes("visitor.pin_failed"), true);
+
+  const unknown = await handleVms(visitorPinRequest("0000009999", "123456"), env);
+  assert.equal(unknown.status, 401);
+  const unknownBody = await unknown.json();
+  assert.deepEqual(unknownBody, { error: "invalid_credentials" });
+  assert.equal([500, 503].includes(unknown.status), false);
+  assert.doesNotMatch(JSON.stringify(unknownBody), /error code: (1101|1102)/i);
+
+  const malformed = await handleVms(visitorPinRequest("0000001111", "123"), env);
+  assert.equal(malformed.status, 401);
+  const malformedBody = await malformed.json();
+  assert.deepEqual(malformedBody, { error: "invalid_credentials" });
+  assert.equal([500, 503].includes(malformed.status), false);
+  assert.doesNotMatch(JSON.stringify(malformedBody), /error code: (1101|1102)/i);
+  assert.equal(db.visitorPin.failed_attempts, 1);
+});
+
+test("legacy 120000-iteration visitor PIN hashes reject safely with generic authentication errors", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  addTestVisitorAccount(db);
+  const salt = Buffer.alloc(16, 9);
+  db.visitorPin.salt = salt.toString("base64url");
+  db.visitorPin.pin_hash = pbkdf2Sync("123456", salt, 120_000, 32, "sha256").toString("base64url");
+  db.visitorPin.iterations = 120_000;
+
+  const legacy = await handleVms(visitorPinRequest("0000001111", "123456"), env);
+  const legacyBody = await legacy.json();
+  assert.equal(legacy.status, 401);
+  assert.deepEqual(legacyBody, { error: "invalid_credentials" });
+  assert.equal([500, 503].includes(legacy.status), false);
+  assert.doesNotMatch(JSON.stringify(legacyBody), /error code: (1101|1102)/i);
+  assert.equal(db.visitorPin.failed_attempts, 1);
+});
+
+test("visitor PIN verification rejects unsupported iteration counts without unhandled exceptions", async () => {
+  for (const iterations of [120_000, 100_001, 1_000_000, 0, -1, 1.5, "100000", null]) {
+    const db = new MockD1();
+    const env = envFor(db);
+    addTestVisitorAccount(db);
+    db.visitorPin.iterations = iterations;
+
+    const response = await handleVms(visitorPinRequest("0000001111", "123456"), env);
+    const body = await response.json();
+    assert.equal(response.status, 401);
+    assert.deepEqual(body, { error: "invalid_credentials" });
+    assert.equal([500, 503].includes(response.status), false);
+    assert.doesNotMatch(JSON.stringify(body), /error code: (1101|1102)/i);
+    assert.equal(db.visitorPin.failed_attempts, 1);
+  }
 });
 
 test("staff account lockouts and persistent IP throttles return generic errors", async () => {

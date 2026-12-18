@@ -17,7 +17,8 @@ import {
 } from "../demo/constants.mjs";
 
 const textEncoder = new TextEncoder();
-const PIN_ITERATIONS = 120_000;
+const PIN_ITERATIONS = 100_000;
+const MAX_VISITOR_PIN_ITERATIONS = 100_000;
 const STAFF_ITERATIONS = 200_000;
 const SESSION_MS = 12 * 60 * 60 * 1000;
 const CHALLENGE_MS = 5 * 60 * 1000;
@@ -222,6 +223,45 @@ async function pbkdf2(secret, salt, iterations) {
     dkLen: 32,
     asyncTick: 100,
   });
+}
+
+async function pbkdf2WebCrypto(secret, salt, iterations) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    textEncoder.encode(secret),
+    "PBKDF2",
+    false,
+    ["deriveBits"],
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt, iterations },
+    key,
+    256,
+  );
+  return new Uint8Array(bits);
+}
+
+function isSupportedVisitorPinIterationCount(iterations) {
+  return Number.isInteger(iterations) &&
+    iterations >= 1 &&
+    iterations <= MAX_VISITOR_PIN_ITERATIONS;
+}
+
+async function verifyVisitorPinSecret(secret, record) {
+  if (!record || !isSupportedVisitorPinIterationCount(record.iterations)) return false;
+  if (typeof record.salt !== "string" || typeof record.hash !== "string") return false;
+  try {
+    const hash = await pbkdf2WebCrypto(secret, fromBase64url(record.salt), record.iterations);
+    return constantEqual(hash, fromBase64url(record.hash));
+  } catch {
+    return false;
+  }
+}
+
+async function hashVisitorPinSecret(secret) {
+  const salt = randomBytes(16);
+  const hash = await pbkdf2WebCrypto(secret, salt, PIN_ITERATIONS);
+  return { salt: base64url(salt), hash: base64url(hash), iterations: PIN_ITERATIONS };
 }
 
 function constantEqual(a, b) {
@@ -1317,7 +1357,7 @@ async function authenticatePin(env, request, body, origin, kioskId = null) {
   const pinRecord = visitor ? await env.VMS_DB.prepare(
     "SELECT * FROM visitor_pins WHERE visitor_id=?",
   ).bind(visitor.id).first() : null;
-  const pinMatches = await verifySecret(
+  const pinMatches = await verifyVisitorPinSecret(
     pin,
     pinRecord
       ? { salt: pinRecord.salt, hash: pinRecord.pin_hash, iterations: pinRecord.iterations }
@@ -2105,7 +2145,7 @@ async function completeVisitorPinSetup(env, body, origin) {
 
   const visitorId = token.visitor_id;
   const now = nowIso();
-  const pinRecord = await hashSecret(pin, PIN_ITERATIONS);
+  const pinRecord = await hashVisitorPinSecret(pin);
   const sessionToken = base64url(randomBytes(32));
   const sessionTokenHash = base64url(await sha256(sessionToken));
   const expiresAt = new Date(Date.now() + SESSION_MS).toISOString();
@@ -3218,7 +3258,7 @@ async function seedDemoVisitors(env, request, body, origin) {
     ).bind(visitor.id).first();
     if (
       existingPin &&
-      !await verifySecret(pins[visitor.id], {
+      !await verifyVisitorPinSecret(pins[visitor.id], {
         salt: existingPin.salt,
         hash: existingPin.pin_hash,
         iterations: existingPin.iterations,
@@ -3255,7 +3295,7 @@ async function seedDemoVisitors(env, request, body, origin) {
       ).bind(nowIso(), DEMO_COORDINATOR_ID, nowIso(), visitor.id));
     }
     if (!existingPin) {
-      const record = await hashSecret(pins[visitor.id], PIN_ITERATIONS);
+      const record = await hashVisitorPinSecret(pins[visitor.id]);
       insertions.push(env.VMS_DB.prepare(
         `INSERT INTO visitor_pins
           (visitor_id,salt,pin_hash,iterations,failed_attempts,updated_at)
@@ -3443,7 +3483,7 @@ async function rotateDemoCredentials(env, request, body, origin) {
     ).bind(visitor.id).first();
     if (
       !record ||
-      !await verifySecret(currentPins[visitor.id], {
+      !await verifyVisitorPinSecret(currentPins[visitor.id], {
         salt: record.salt,
         hash: record.pin_hash,
         iterations: record.iterations,
@@ -3457,7 +3497,7 @@ async function rotateDemoCredentials(env, request, body, origin) {
   const passwordRecord = await hashSecret(newPassword, STAFF_ITERATIONS);
   const pinHashRecords = await Promise.all(DEMO_VISITORS.map(async (visitor) => ({
     visitorId: visitor.id,
-    ...await hashSecret(newPins[visitor.id], PIN_ITERATIONS),
+    ...await hashVisitorPinSecret(newPins[visitor.id]),
   })));
   const now = nowIso();
   const successfulUpdates = [
