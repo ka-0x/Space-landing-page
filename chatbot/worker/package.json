@@ -16,6 +16,7 @@
     "qrcode": "^1.5.4"
   },
   "devDependencies": {
-    "esbuild": "^0.25.12"
+    "esbuild": "^0.25.12",
+    "wrangler": "^4.176.0"
   }
 }
