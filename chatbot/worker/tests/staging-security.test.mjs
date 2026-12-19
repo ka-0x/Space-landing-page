@@ -258,7 +258,8 @@ class MockStatement {
         !token ||
         token.revoked_at ||
         token.expires_at <= now ||
-        database.checkinSession.closed_at
+        database.checkinSession.closed_at ||
+        database.checkinSession.state !== "OPEN"
       ) return null;
       return {
         ...token,
@@ -439,6 +440,39 @@ class MockStatement {
           database.checkinSession.closed_at
         ) {
           return { meta: { changes: 0 } };
+        }
+        database.visitors.set(id, {
+          id,
+          full_name: fullName,
+          phone,
+          email,
+          age_group: ageGroup,
+          visit_purpose: purpose,
+          media_release: mediaRelease,
+          phone_verified_at: null,
+          phone_verified_by: null,
+          auth_setup_required: 1,
+          created_at: createdAt,
+          updated_at: updatedAt,
+        });
+        return { meta: { changes: 1 } };
+      }
+      if (sql.includes("WHERE (? = 'staff' OR EXISTS")) {
+        const [mediaRelease, createdAt, updatedAt, modeFlag, qrHash, qrSessionId, qrNow] =
+          remainingValues;
+        if (modeFlag !== "staff") {
+          const qr = database.qrTokens.get(qrHash);
+          if (
+            !qr ||
+            qr.session_id !== qrSessionId ||
+            qr.revoked_at ||
+            qr.expires_at <= qrNow ||
+            database.checkinSession.id !== qrSessionId ||
+            database.checkinSession.state !== "OPEN" ||
+            database.checkinSession.closed_at
+          ) {
+            return { meta: { changes: 0 } };
+          }
         }
         database.visitors.set(id, {
           id,
@@ -873,6 +907,7 @@ class MockStatement {
           guardedVisitorId,
           visitorNow,
           guardedKioskId,
+          conditionalKioskId,
           kioskTokenHash,
           kioskIdValue,
           kioskNow,
@@ -895,13 +930,15 @@ class MockStatement {
           !visitor?.phone_verified_at ||
           visitor.auth_setup_required !== 0 ||
           (visitorSession.kiosk_id && visitorSession.kiosk_id !== guardedKioskId) ||
-          !kioskSession ||
-          kioskSession.kioskId !== kioskIdValue ||
-          kioskSession.revokedAt ||
-          kioskSession.expiresAt <= kioskNow ||
-          kioskSession.lastActivityAt <= kioskIdleCutoff ||
-          !device?.active ||
-          device.revokedAt ||
+          (conditionalKioskId !== null && (
+            !kioskSession ||
+            kioskSession.kioskId !== kioskIdValue ||
+            kioskSession.revokedAt ||
+            kioskSession.expiresAt <= kioskNow ||
+            kioskSession.lastActivityAt <= kioskIdleCutoff ||
+            !device?.active ||
+            device.revokedAt
+          )) ||
           !qr ||
           qr.session_id !== qrSessionId ||
           qr.revoked_at ||
@@ -2154,8 +2191,7 @@ test("QR tokens expire or revoke server-side and one valid token serves multiple
     headers: { Authorization: `Bearer ${unpairedVisitorToken}` },
     body: { qrToken, idempotencyKey: "unpaired-direct-api" },
   }), env);
-  assert.equal(unpaired.status, 403);
-  assert.equal((await unpaired.json()).error, "valid_qr_required");
+  assert.equal(unpaired.status, 201);
 
   for (const [index, invalidToken] of ["expired-staging-qr-token", "revoked-staging-qr-token", ""].entries()) {
     const invalidVisitorToken = addTestVisitorSession(
@@ -2931,11 +2967,10 @@ test("kiosk revocation and expiry invalidate server sessions immediately", async
     headers: { Cookie: secondCookie, Authorization: `Bearer ${expiredVisitorToken}` },
     body: { qrToken: expiredQr, idempotencyKey: "expired-kiosk-checkin" },
   }), env);
-  assert.equal(expiredCheckIn.status, 403);
-  assert.equal((await expiredCheckIn.json()).error, "valid_qr_required");
+  assert.equal(expiredCheckIn.status, 201);
 });
 
-test("kiosk revocation wins over in-flight registration and check-in writes", async () => {
+test("kiosk revocation invalidates paired visitor sessions; visitor self-registration is unaffected", async () => {
   const registrationDb = new MockD1();
   const registrationEnv = envFor(registrationDb);
   const registrationQr = addQrToken(registrationDb, "registration-revoke-race-qr");
@@ -2965,8 +3000,8 @@ test("kiosk revocation wins over in-flight registration and check-in writes", as
     }),
     registrationEnv,
   );
-  assert.equal(registration.status, 409);
-  assert.equal(registrationDb.visitors.size, 1);
+  assert.equal(registration.status, 201);
+  assert.equal(registrationDb.visitors.size, 2);
 
   const checkInDb = new MockD1();
   const checkInEnv = envFor(checkInDb);
@@ -4264,4 +4299,235 @@ test("forward-only migration defines bounded passkey throttles and challenge cle
   const source = await fs.readFile(new URL("../src/vms.js", import.meta.url), "utf8");
   assert.match(source, /residentKey:\s*"required"/);
   assert.match(source, /DELETE FROM passkey_auth_throttles WHERE updated_at<=\?/);
+});
+
+test("behavioral: visitor self-check-in registration with valid QR and no kiosk cookie", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const qrToken = addQrToken(db, "behavioral-self-qr");
+  const beforeCount = db.visitors.size;
+  const response = await handleVms(request("/api/vms/register", {
+    method: "POST",
+    body: {
+      fullName: "Behavioral Self Visitor",
+      phone: "0000009001",
+      ageGroup: "18-24",
+      visitPurpose: "Testing",
+      qrToken,
+    },
+  }), env);
+  assert.equal(response.status, 201);
+  const body = await response.json();
+  assert.equal(body.approvalRequired, true);
+  assert.equal(db.visitors.size, beforeCount + 1);
+  const audit = db.auditRows.find((row) => row.action === "visitor.registered");
+  assert.ok(audit);
+  assert.equal(audit.actor_type, "visitor");
+  const metadata = JSON.parse(audit.metadata);
+  assert.equal(metadata.mode, "visitor_self_checkin");
+});
+
+test("behavioral: visitor self-check-in registration missing QR is rejected", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const beforeCount = db.visitors.size;
+  const response = await handleVms(request("/api/vms/register", {
+    method: "POST",
+    body: {
+      fullName: "Behavioral Missing QR",
+      phone: "0000009002",
+      ageGroup: "18-24",
+      visitPurpose: "Testing",
+    },
+  }), env);
+  assert.equal(response.status, 403);
+  assert.equal((await response.json()).error, "valid_qr_required");
+  assert.equal(db.visitors.size, beforeCount);
+});
+
+test("behavioral: visitor self-check-in registration invalid QR is rejected", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const beforeCount = db.visitors.size;
+  for (const token of ["", "not-a-real-token", "expired-behavioral-qr"]) {
+    if (token === "expired-behavioral-qr") {
+      addQrToken(db, token, { expiresAt: new Date(Date.now() - 1000).toISOString() });
+    }
+    const response = await handleVms(request("/api/vms/register", {
+      method: "POST",
+      body: {
+        fullName: "Behavioral Invalid QR",
+        phone: "0000009003",
+        ageGroup: "18-24",
+        visitPurpose: "Testing",
+        qrToken: token || "missing-token",
+      },
+    }), env);
+    assert.equal(response.status, 403);
+  }
+  assert.equal(db.visitors.size, beforeCount);
+});
+
+test("behavioral: visitor self-check-in registration revoked QR is rejected", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const qrToken = addQrToken(db, "revoked-behavioral-qr", { revokedAt: new Date().toISOString() });
+  const beforeCount = db.visitors.size;
+  const response = await handleVms(request("/api/vms/register", {
+    method: "POST",
+    body: {
+      fullName: "Behavioral Revoked QR",
+      phone: "0000009004",
+      ageGroup: "18-24",
+      visitPurpose: "Testing",
+      qrToken,
+    },
+  }), env);
+  assert.equal(response.status, 403);
+  assert.equal(db.visitors.size, beforeCount);
+});
+
+test("behavioral: visitor self-check-in registration paused session is rejected", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  db.checkinSession.state = "PAUSED";
+  const qrToken = addQrToken(db, "paused-session-qr");
+  const beforeCount = db.visitors.size;
+  const response = await handleVms(request("/api/vms/register", {
+    method: "POST",
+    body: {
+      fullName: "Behavioral Paused",
+      phone: "0000009005",
+      ageGroup: "18-24",
+      visitPurpose: "Testing",
+      qrToken,
+    },
+  }), env);
+  assert.equal(response.status, 409);
+  assert.equal(db.visitors.size, beforeCount);
+});
+
+test("behavioral: staff-assisted registration by Secretary succeeds without QR or kiosk", async () => {
+  const db = new MockD1();
+  db.staff.role = "SECRETARY";
+  const env = envFor(db);
+  const beforeCount = db.visitors.size;
+  const response = await handleVms(request("/api/vms/staff/register", {
+    method: "POST",
+    headers: { Authorization: "Bearer test-staff-token" },
+    body: {
+      fullName: "Behavioral Staff Visitor",
+      phone: "0000009006",
+      ageGroup: "18-24",
+      visitPurpose: "Testing",
+    },
+  }), env);
+  assert.equal(response.status, 201);
+  const body = await response.json();
+  assert.equal(body.approvalRequired, true);
+  assert.equal(db.visitors.size, beforeCount + 1);
+  const audit = db.auditRows.find((row) => row.action === "visitor.registered");
+  assert.ok(audit);
+  assert.equal(audit.actor_type, "staff");
+  assert.equal(audit.actor_id, db.staff.id);
+  const metadata = JSON.parse(audit.metadata);
+  assert.equal(metadata.mode, "staff_assisted_checkin");
+  assert.equal(metadata.staffId, db.staff.id);
+});
+
+test("behavioral: staff-assisted registration by Coordinator succeeds", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const beforeCount = db.visitors.size;
+  const response = await handleVms(request("/api/vms/staff/register", {
+    method: "POST",
+    headers: { Authorization: "Bearer test-staff-token" },
+    body: {
+      fullName: "Behavioral Coord Visitor",
+      phone: "0000009007",
+      ageGroup: "18-24",
+      visitPurpose: "Testing",
+    },
+  }), env);
+  assert.equal(response.status, 201);
+  assert.equal(db.visitors.size, beforeCount + 1);
+});
+
+test("behavioral: staff-assisted registration missing authentication is rejected", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const beforeCount = db.visitors.size;
+  const response = await handleVms(request("/api/vms/staff/register", {
+    method: "POST",
+    body: {
+      fullName: "Behavioral No Auth",
+      phone: "0000009008",
+      ageGroup: "18-24",
+      visitPurpose: "Testing",
+    },
+  }), env);
+  assert.equal(response.status, 403);
+  assert.equal(db.visitors.size, beforeCount);
+});
+
+test("behavioral: staff-assisted registration unauthorized role is rejected", async () => {
+  const db = new MockD1();
+  db.staff.role = "STAFF";
+  const env = envFor(db);
+  const beforeCount = db.visitors.size;
+  const response = await handleVms(request("/api/vms/staff/register", {
+    method: "POST",
+    headers: { Authorization: "Bearer test-staff-token" },
+    body: {
+      fullName: "Behavioral Bad Role",
+      phone: "0000009009",
+      ageGroup: "18-24",
+      visitPurpose: "Testing",
+    },
+  }), env);
+  assert.equal(response.status, 403);
+  assert.equal(db.visitors.size, beforeCount);
+});
+
+test("behavioral: staff-assisted registration ignores spoofed staff identity in body", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const beforeCount = db.visitors.size;
+  const response = await handleVms(request("/api/vms/staff/register", {
+    method: "POST",
+    headers: { Authorization: "Bearer test-staff-token" },
+    body: {
+      fullName: "Behavioral Spoof",
+      phone: "0000009010",
+      ageGroup: "18-24",
+      visitPurpose: "Testing",
+      staffId: "attacker-id",
+      role: "COORDINATOR",
+    },
+  }), env);
+  assert.equal(response.status, 201);
+  const audit = db.auditRows.find((row) => row.action === "visitor.registered");
+  assert.ok(audit);
+  assert.equal(audit.actor_id, db.staff.id);
+  assert.notEqual(audit.actor_id, "attacker-id");
+});
+
+test("behavioral: staff-assisted registration works without open session", async () => {
+  const db = new MockD1();
+  db.checkinSession.state = "CLOSED";
+  db.checkinSession.closed_at = new Date().toISOString();
+  const env = envFor(db);
+  const beforeCount = db.visitors.size;
+  const response = await handleVms(request("/api/vms/staff/register", {
+    method: "POST",
+    headers: { Authorization: "Bearer test-staff-token" },
+    body: {
+      fullName: "Behavioral No Session",
+      phone: "0000009011",
+      ageGroup: "18-24",
+      visitPurpose: "Testing",
+    },
+  }), env);
+  assert.equal(response.status, 201);
+  assert.equal(db.visitors.size, beforeCount + 1);
 });

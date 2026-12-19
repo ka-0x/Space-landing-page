@@ -87,11 +87,12 @@ const DUMMY_AUTH_RECORD = {
 };
 const DUMMY_PIN_RECORD = { ...DUMMY_AUTH_RECORD, iterations: PIN_ITERATIONS };
 
-export function validateCheckInSession(session, kioskId, qr) {
+export function validateCheckInSession(session, kioskId, qr, requireKiosk = true) {
   if (!session || session.closed_at || session.state === "CLOSED") return { ok: false, error: "checkin_unavailable" };
   if (session.state === "PAUSED") return { ok: false, error: "checkin_paused" };
   if (session.state !== "OPEN") return { ok: false, error: "checkin_unavailable" };
-  if (!kioskId || !qr) return { ok: false, error: "valid_qr_required" };
+  if (requireKiosk && !kioskId) return { ok: false, error: "valid_qr_required" };
+  if (!qr) return { ok: false, error: "valid_qr_required" };
   return { ok: true };
 }
 
@@ -1114,6 +1115,9 @@ async function occupancy(env) {
   return Number(result?.count || 0);
 }
 
+// NOTE: QR validation alone does not prove physical presence. A live QR can be
+// relayed (e.g. via messaging apps). Additional venue-presence controls
+// (kiosk pairing, venue Wi-Fi, geofencing) are recommended separately.
 async function validateQr(env, token) {
   if (!token) return null;
   const hash = base64url(await sha256(token));
@@ -1121,7 +1125,8 @@ async function validateQr(env, token) {
     `SELECT q.*, s.state, s.capacity, s.full_message, s.paused_message, s.reopen_at
      FROM qr_tokens q JOIN checkin_sessions s ON s.id=q.session_id
      WHERE q.token_hash=? AND q.revoked_at IS NULL
-       AND q.expires_at>? AND s.closed_at IS NULL`,
+       AND q.expires_at>? AND s.closed_at IS NULL
+       AND s.state='OPEN'`,
   ).bind(hash, nowIso()).first();
   return result || null;
 }
@@ -1244,7 +1249,20 @@ async function applyVisitorRegistrationRateLimits(env, request, phone, secret) {
     phoneThrottle.attempts <= VISITOR_REGISTRATION_PHONE_LIMIT);
 }
 
-async function registerVisitor(env, request, body, origin, kioskId = null) {
+async function registerVisitor(env, request, body, origin, options = {}) {
+  const mode = options.mode === "staff_assisted_checkin"
+    ? "staff_assisted_checkin"
+    : "visitor_self_checkin";
+  const staff = options.staff || null;
+  if (mode === "staff_assisted_checkin") {
+    if (
+      !staff ||
+      typeof staff.id !== "string" ||
+      !requireRole(staff, ["SECRETARY", "COORDINATOR"])
+    ) {
+      return json({ error: "forbidden" }, 403, origin);
+    }
+  }
   const fullName = text(body.fullName, 120);
   const phone = normalizePhone(body.phone);
   const email = text(body.email, 160).toLowerCase();
@@ -1263,11 +1281,22 @@ async function registerVisitor(env, request, body, origin, kioskId = null) {
     return json({ error: "registration_unavailable" }, 400, origin);
   }
 
-  const session = await getCurrentSession(env);
-  const qr = await validateQr(env, text(body.qrToken, 200));
-  const access = validateCheckInSession(session, kioskId, qr?.session_id === session?.id);
-  if (!access.ok) {
-    return json({ error: access.error }, access.error === "valid_qr_required" ? 403 : 409, origin);
+  const session = mode === "visitor_self_checkin" ? await getCurrentSession(env) : null;
+  let qr = null;
+  if (mode === "visitor_self_checkin") {
+    qr = await validateQr(env, text(body.qrToken, 200));
+    if (!session || session.closed_at || session.state === "CLOSED") {
+      return json({ error: "checkin_unavailable" }, 409, origin);
+    }
+    if (session.state === "PAUSED") {
+      return json({ error: "checkin_paused", message: session.paused_message }, 409, origin);
+    }
+    if (session.state !== "OPEN") {
+      return json({ error: "checkin_unavailable" }, 409, origin);
+    }
+    if (!qr || qr.session_id !== session.id) {
+      return json({ error: "valid_qr_required" }, 403, origin);
+    }
   }
   const rateLimitSecret = env.PASSKEY_AUTH_RATE_LIMIT_KEY;
   if (typeof rateLimitSecret !== "string" || textEncoder.encode(rateLimitSecret).length < 32) {
@@ -1284,30 +1313,21 @@ async function registerVisitor(env, request, body, origin, kioskId = null) {
 
   const visitorId = crypto.randomUUID();
   const now = nowIso();
-  const kioskToken = readCookie(request, KIOSK_COOKIE_NAME);
-  const kioskTokenHash = kioskToken
-    ? base64url(await sha256(kioskToken))
-    : "";
-  const qrToken = text(body.qrToken, 200);
-  const qrTokenHash = base64url(await sha256(qrToken));
+  const qrToken = mode === "visitor_self_checkin" ? text(body.qrToken, 200) : "";
+  const qrTokenHash = qrToken ? base64url(await sha256(qrToken)) : "";
+  const qrSessionId = mode === "visitor_self_checkin" ? (qr?.session_id || session.id) : null;
+  const modeFlag = mode === "staff_assisted_checkin" ? "staff" : "visitor";
   try {
     const inserted = await env.VMS_DB.prepare(
       `INSERT INTO visitors
         (id, full_name, phone, email, age_group, visit_purpose, media_release, created_at, updated_at)
        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
-       WHERE EXISTS (
-         SELECT 1 FROM kiosk_sessions ks
-         JOIN kiosk_devices kd ON kd.id=ks.kiosk_id
-         WHERE ks.token_hash=? AND ks.kiosk_id=? AND ks.revoked_at IS NULL
-           AND ks.expires_at>? AND ks.last_activity_at>? 
-           AND kd.active=1 AND kd.revoked_at IS NULL
-       )
-         AND EXISTS (
+       WHERE (? = 'staff' OR EXISTS (
            SELECT 1 FROM qr_tokens q
            JOIN checkin_sessions s ON s.id=q.session_id
            WHERE q.token_hash=? AND q.session_id=? AND q.revoked_at IS NULL
              AND q.expires_at>? AND s.state='OPEN' AND s.closed_at IS NULL
-         )`,
+         ))`,
     ).bind(
       visitorId,
       fullName,
@@ -1318,12 +1338,9 @@ async function registerVisitor(env, request, body, origin, kioskId = null) {
       mediaRelease ? 1 : 0,
       now,
       now,
-      kioskTokenHash,
-      kioskId,
-      now,
-      new Date(Date.now() - VISITOR_IDLE_MS).toISOString(),
+      modeFlag,
       qrTokenHash,
-      qr.session_id,
+      qrSessionId,
       now,
     ).run();
     if (inserted.meta?.changes !== 1) {
@@ -1335,7 +1352,17 @@ async function registerVisitor(env, request, body, origin, kioskId = null) {
     }
     throw error;
   }
-  await audit(env, "visitor", visitorId, "visitor.registered", "visitor", visitorId);
+  if (mode === "staff_assisted_checkin") {
+    await audit(env, "staff", staff.id, "visitor.registered", "visitor", visitorId, null, {
+      mode: "staff_assisted_checkin",
+      staffId: staff.id,
+      staffName: staff.name,
+    });
+  } else {
+    await audit(env, "visitor", visitorId, "visitor.registered", "visitor", visitorId, null, {
+      mode: "visitor_self_checkin",
+    });
+  }
   return json({
     ok: true,
     approvalRequired: true,
@@ -1465,7 +1492,7 @@ async function performCheckIn(env, request, body, origin, manual = false, kioskI
   if (!manual) {
     qrToken = text(body.qrToken, 200);
     qr = qrToken ? await validateQr(env, qrToken) : null;
-    const access = validateCheckInSession(session, kioskId, qr?.session_id === session?.id);
+    const access = validateCheckInSession(session, kioskId, qr?.session_id === session?.id, false);
     if (!access.ok) {
       return json(
         {
@@ -1521,13 +1548,13 @@ async function performCheckIn(env, request, body, origin, manual = false, kioskI
              AND v.auth_setup_required=0
              AND (vs.kiosk_id IS NULL OR vs.kiosk_id=?)
          )
-           AND EXISTS (
+           AND (? IS NULL OR EXISTS (
              SELECT 1 FROM kiosk_sessions ks
              JOIN kiosk_devices kd ON kd.id=ks.kiosk_id
              WHERE ks.token_hash=? AND ks.kiosk_id=? AND ks.revoked_at IS NULL
                AND ks.expires_at>? AND ks.last_activity_at>?
                AND kd.active=1 AND kd.revoked_at IS NULL
-           )
+           ))
            AND EXISTS (
              SELECT 1 FROM qr_tokens q
              JOIN checkin_sessions s ON s.id=q.session_id
@@ -1543,6 +1570,7 @@ async function performCheckIn(env, request, body, origin, manual = false, kioskI
         visitorTokenHash,
         visitor.id,
         now,
+        kioskId,
         kioskId,
         kioskTokenHash,
         kioskId,
@@ -4439,7 +4467,19 @@ export async function handleVms(request, env) {
     );
   }
   if (request.method === "POST" && url.pathname === "/api/vms/register") {
-    return registerVisitor(env, request, await readJson(request) || {}, origin, kioskId);
+    return registerVisitor(env, request, await readJson(request) || {}, origin, {
+      mode: "visitor_self_checkin",
+    });
+  }
+  if (request.method === "POST" && url.pathname === "/api/vms/staff/register") {
+    const staff = await getStaff(env, request);
+    if (!requireRole(staff, ["SECRETARY", "COORDINATOR"])) {
+      return json({ error: "forbidden" }, 403, origin);
+    }
+    return registerVisitor(env, request, await readJson(request) || {}, origin, {
+      mode: "staff_assisted_checkin",
+      staff,
+    });
   }
   if (request.method === "POST" && url.pathname === "/api/vms/auth/pin") {
     return authenticatePin(env, request, await readJson(request) || {}, origin, kioskId);
