@@ -21,7 +21,7 @@ database_id = "611ac97b-2ffb-4ce8-af7e-75e3b32ba3b2"
 migrations_dir = "migrations"
 
 [vars]
-ALLOWED_ORIGINS = "https://american-spaces-chat-api-staging.american-corner-mtaani.workers.dev,https://localhost:8443,http://localhost:8000,http://127.0.0.1:8000"
+ALLOWED_ORIGINS = "https://ka-0x.github.io,https://american-spaces-chat-api-staging.american-corner-mtaani.workers.dev,https://localhost:8443,http://localhost:8000,http://127.0.0.1:8000"
 WEBAUTHN_ORIGINS = "https://american-spaces-chat-api-staging.american-corner-mtaani.workers.dev"
 WEBAUTHN_RP_ID = "american-corner-mtaani.workers.dev"
 WEBAUTHN_RP_NAME = "American Corner Mtaani Staging"
