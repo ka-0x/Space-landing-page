@@ -72,12 +72,14 @@ header {
 }
 .nav { display:flex; align-self:stretch; min-width:0; overflow-x:auto; scrollbar-width:none; }
 .nav::-webkit-scrollbar { display:none; }
-.nav a {
+.nav a, .nav button {
   flex:none;
   display:flex;
   align-items:center;
   padding:0 clamp(8px,1.15vw,18px);
+  border:0;
   border-bottom:3px solid transparent;
+  background:none;
   color:#62627a;
   font-size:13px;
   font-weight:700;
@@ -86,8 +88,19 @@ header {
   white-space:nowrap;
   transition:color .25s,border-color .25s,background .25s;
 }
-.nav a:hover { color:var(--navy); background:rgba(60,59,110,.04); }
-.nav a.on { color:var(--red); border-bottom-color:var(--red); }
+.nav a:hover, .nav button:hover { color:var(--navy); background:rgba(60,59,110,.04); }
+.nav a.on, .nav button.on { color:var(--red); border-bottom-color:var(--red); }
+.nav a.staff-login { color:#7a7a8e; margin-left:4px; border-left:1px solid rgba(60,59,110,.18); padding-left:10px; font-weight:600; }
+.nav a.staff-login:hover { color:var(--navy); }
+.foot-end { display:flex; align-items:center; gap:8px; }
+.staff-login--footer { font-size:11px; color:#7a7a8e; text-decoration:none; padding:4px 8px; border-radius:6px; white-space:nowrap; }
+.staff-login--footer:hover { color:var(--navy); background:rgba(60,59,110,.05); }
+.nav a.staff-login:focus-visible,
+.staff-login--footer:focus-visible {
+  outline:2px solid var(--navy);
+  outline-offset:2px;
+  border-radius:4px;
+}
 
 main { flex:1; min-height:0; position:relative; overflow:hidden; }
 .slide {
@@ -518,7 +531,7 @@ footer .btn { min-height:42px; padding:9px 18px; }
 
 @media (max-width:980px) {
   :root { --header-h:62px; --footer-h:64px; }
-  .nav a { padding:0 7px;font-size:11px }
+  .nav a, .nav button { padding:0 7px;font-size:11px }
   .brand b { max-width:200px;white-space:normal }
   .inner { gap:28px }
   .slide { padding:24px 5vw }
@@ -543,7 +556,7 @@ footer .btn { min-height:42px; padding:9px 18px; }
   .brand i.lg { width:38px;height:38px }
   .brand b { display:none }
   .nav { flex:1;justify-content:flex-end }
-  .nav a { min-height:58px;padding:0 6px;font-size:10px }
+  .nav a, .nav button { min-height:58px;padding:0 6px;font-size:10px }
   .slide { align-items:flex-start;padding:18px 16px }
   .slide.hero { padding:0 }
   .inner { grid-template-columns:minmax(0,1fr);gap:18px }
@@ -592,7 +605,7 @@ footer .btn { min-height:42px; padding:9px 18px; }
   .flag { width:50vw }
 }
 @media (max-width:380px) {
-  .nav a { font-size:9px;padding:0 5px }
+  .nav a, .nav button { font-size:9px;padding:0 5px }
   .slide { padding-left:12px;padding-right:12px }
   .hero h1 { font-size:38px }
   .hero p { font-size:14px }
@@ -612,7 +625,7 @@ footer .btn { min-height:42px; padding:9px 18px; }
 @media (min-width:1800px) {
   :root { --container:1500px; --header-h:82px; --footer-h:84px }
   body { font-size:18px }
-  .nav a { font-size:16px }
+  .nav a, .nav button { font-size:16px }
   .brand i.lg { width:52px;height:52px }
   .btn { min-height:56px;font-size:15px }
   .slide { padding-left:clamp(64px,8vw,180px);padding-right:clamp(64px,8vw,180px) }
@@ -620,7 +633,7 @@ footer .btn { min-height:42px; padding:9px 18px; }
 }
 @media (min-width:2500px) {
   :root { --container:1800px }
-  .nav a { font-size:19px }
+  .nav a, .nav button { font-size:19px }
   h1 { font-size:92px }
   h2 { font-size:74px }
   p { font-size:20px }
