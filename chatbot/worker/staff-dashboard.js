@@ -64,6 +64,7 @@ function showStaffSession(staff) {
   document.getElementById("staff-dashboard").hidden = false;
   const canManageKiosks = staff.role === "COORDINATOR";
   const canManageStaff = staff.role === "COORDINATOR";
+  const canRegisterVisitors = staff.role === "SECRETARY" || staff.role === "COORDINATOR";
   document.getElementById("coordinator-kiosk-controls").hidden = !canManageKiosks;
   document.getElementById("staff-management").hidden = !canManageStaff;
   document.getElementById("request-coordinator-controls").hidden = !canManageKiosks;
@@ -71,6 +72,7 @@ function showStaffSession(staff) {
   document.querySelectorAll(".coordinator-only").forEach((panel) => {
     panel.hidden = !canManageKiosks;
   });
+  document.getElementById("staff-registration").hidden = !canRegisterVisitors;
 }
 
 function clearStaffRequests() {
@@ -521,6 +523,7 @@ function resetStaffInactivity() {
     document.getElementById("staff-login").hidden = false;
     document.getElementById("staff-password").value = "";
     document.getElementById("coordinator-kiosk-controls").hidden = true;
+    document.getElementById("staff-registration").hidden = true;
     clearStaffDirectory();
     clearKioskPairingCode();
     toast("Your staff session expired due to inactivity.");
@@ -551,6 +554,7 @@ async function restoreStaffSession() {
     clearStoredStaffSession();
     document.getElementById("staff-dashboard").hidden = true;
     document.getElementById("staff-login").hidden = false;
+    document.getElementById("staff-registration").hidden = true;
   }
 }
 
@@ -1036,6 +1040,7 @@ document.getElementById("staff-logout").addEventListener("click", async () => {
   document.getElementById("staff-login").hidden = false;
   document.getElementById("staff-password").value = "";
   document.getElementById("coordinator-kiosk-controls").hidden = true;
+  document.getElementById("staff-registration").hidden = true;
   clearStaffDirectory();
   clearKioskPairingCode();
 });
@@ -1339,6 +1344,31 @@ document.getElementById("provision-kiosk").addEventListener("click", async () =>
     await refreshKiosks();
   } catch (error) {
     toast(error.error === "forbidden" ? "Only Coordinators can provision kiosks." : "Kiosk provisioning failed.");
+  }
+});
+
+document.getElementById("staff-register-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  if (!form.reportValidity()) return;
+  const data = Object.fromEntries(new FormData(form).entries());
+  const status = document.getElementById("staff-register-status");
+  try {
+    const result = await api("/api/vms/staff/register", {
+      fullName: data.fullName,
+      phone: data.phone,
+      email: data.email,
+      ageGroup: data.ageGroup,
+      visitPurpose: data.visitPurpose,
+      mediaRelease: data.mediaRelease === "on",
+    });
+    form.reset();
+    status.textContent = `Visitor registered: ${result.visitor.fullName}. Staff approval required.`;
+    toast("Visitor registered by staff.");
+  } catch (error) {
+    status.textContent = error.error === "visitor_already_registered"
+      ? "This phone number already has a visitor profile."
+      : "Staff-assisted registration could not be completed.";
   }
 });
 

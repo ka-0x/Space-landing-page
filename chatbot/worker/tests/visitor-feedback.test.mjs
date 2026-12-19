@@ -78,7 +78,7 @@ test("unavailable and expired or revoked QR errors receive understandable messag
     checkInErrorMessage(Object.assign(new Error("valid_qr_required"), {
       error: "valid_qr_required",
     })),
-    /current check-in QR code and paired kiosk/i,
+    /current check-in QR code is required/i,
   );
 });
 
@@ -196,7 +196,7 @@ test("the generated visitor bundle contains the updated registration and check-i
 
   assert.ok(bundle.includes("Your registration was successful, but you have not been checked in."));
   assert.ok(bundle.includes("Welcome back."));
-  assert.ok(bundle.includes("A current check-in QR code and paired kiosk are required."));
+  assert.ok(bundle.includes("A current check-in QR code is required."));
   assert.ok(bundle.includes("options-request-started"));
   assert.ok(bundle.includes("credential-response-converted"));
   assert.ok(bundle.includes("No available authenticator supports the required discoverable passkey."));
