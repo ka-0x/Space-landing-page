@@ -243,6 +243,30 @@
           </div>
         </section>
 
+        <section class="staff-panel staff-span" id="staff-registration" hidden aria-labelledby="staff-registration-heading">
+          <h2 id="staff-registration-heading">Staff-Assisted Visitor Registration</h2>
+          <form id="staff-register-form">
+            <label>Full name<input name="fullName" maxlength="120" required></label>
+            <label>Phone number<input name="phone" inputmode="tel" maxlength="24" required></label>
+            <label>Email address (optional)<input name="email" type="email" maxlength="160"></label>
+            <label>Age group
+              <select name="ageGroup" required>
+                <option value="">Choose one</option>
+                <option>Under 18</option>
+                <option>18-24</option>
+                <option>25-34</option>
+                <option>35-44</option>
+                <option>45-54</option>
+                <option>55+</option>
+              </select>
+            </label>
+            <label>Visit purpose<input name="visitPurpose" maxlength="120" required></label>
+            <label><input type="checkbox" name="mediaRelease"> Media release acknowledged</label>
+            <button type="submit" class="vms-primary">REGISTER VISITOR</button>
+          </form>
+          <p id="staff-register-status" role="status" aria-live="polite"></p>
+        </section>
+
         <section class="staff-panel">
           <h2>Visitor assistance</h2>
           <label>Search visitors<input id="visitor-search" placeholder="Name or phone"></label>

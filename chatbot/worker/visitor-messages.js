@@ -36,7 +36,7 @@ export function checkInErrorMessage(error) {
     case "checkin_unavailable":
       return "Check-in is not currently available. Please ask a staff member for assistance.";
     case "valid_qr_required":
-      return "A current check-in QR code and paired kiosk are required. Please ask staff for assistance.";
+      return "A current check-in QR code is required. Please ask staff for assistance.";
     default:
       return "Check-in could not be completed. Please ask a staff member for assistance.";
   }
