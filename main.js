@@ -2,7 +2,7 @@ const names=["Home","About","Our Pillars","Events","Visit","Contact"],DUR=7000;
 const slides=[...document.querySelectorAll('.slide')],nav=document.getElementById('nav'),dots=document.getElementById('dots');
 document.getElementById('stage').style.setProperty('--dur',DUR+'ms');document.documentElement.style.setProperty('--dur',DUR+'ms');
 const durFor=i=>i===0?12000:DUR;let cur=0,timer=null,paused=false,chatOpen=false,hover=false;
-names.forEach((n,i)=>{const a=document.createElement('a');a.textContent=n;a.onclick=()=>go(i);nav.appendChild(a);
+names.forEach((n,i)=>{const a=document.createElement('button');a.type='button';a.textContent=n;a.onclick=()=>go(i);nav.appendChild(a);
  const d=document.createElement('button');d.className='dot';d.setAttribute('aria-label',n);d.onclick=()=>go(i);dots.appendChild(d)});
 const pp=document.createElement('button');pp.className='pp';pp.textContent='Pause';pp.onclick=()=>{paused=!paused;pp.textContent=paused?'Play':'Pause';sched()};dots.appendChild(pp);
 const staffNav=document.createElement('a');staffNav.textContent='Staff Login';staffNav.href='staff/dashboard.html';staffNav.className='staff-login';nav.appendChild(staffNav);
