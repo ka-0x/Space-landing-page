@@ -11,7 +11,11 @@ const VISITOR_SESSION_STORAGE_KEY = "acmtaani.visitor-session";
 let visitorToken = "";
 let inactivityTimer;
 const qrToken = new URLSearchParams(location.search).get("qr") || "";
-const views = ["welcome", "register", "pin-setup", "returning", "status", "request", "events"];
+const views = ["qr-guide", "welcome", "register", "pin-setup", "returning", "status", "request", "events"];
+
+function hasQrToken() {
+  return Boolean(qrToken);
+}
 
 function passkeyRegistrationDiagnostic(event, details = {}) {
   if (!localDemoMode) return;
@@ -180,6 +184,11 @@ document.querySelectorAll("[data-view]").forEach((button) => {
   });
 });
 
+document.getElementById("qr-how-to")?.addEventListener("click", () => {
+  const details = document.getElementById("qr-how-to-details");
+  if (details) details.hidden = !details.hidden;
+});
+
 async function loadVisitorEvents() {
   const status = document.getElementById("visitor-events-status");
   const list = document.getElementById("visitor-events-list");
@@ -251,6 +260,7 @@ async function updateKioskPairingStatus() {
   }
 }
 
+if (!hasQrToken()) show("qr-guide");
 updateKioskPairingStatus();
 resetInactivity();
 void restoreVisitorSession();
@@ -312,7 +322,7 @@ document.getElementById("register-form").addEventListener("submit", async (event
       return;
     }
     toast(error.error === "valid_qr_required"
-      ? "A current QR code and paired kiosk are required. Please ask staff for assistance."
+      ? "A current QR code is required. Please ask staff for assistance."
       : error.error === "registration_unavailable"
         ? "Please check the required fields and try again."
         : error.error === "try_again_later"
