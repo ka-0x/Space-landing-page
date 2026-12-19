@@ -88,6 +88,17 @@ header {
 }
 .nav a:hover { color:var(--navy); background:rgba(60,59,110,.04); }
 .nav a.on { color:var(--red); border-bottom-color:var(--red); }
+.nav a.staff-login { color:#7a7a8e; margin-left:4px; border-left:1px solid rgba(60,59,110,.18); padding-left:10px; font-weight:600; }
+.nav a.staff-login:hover { color:var(--navy); }
+.foot-end { display:flex; align-items:center; gap:8px; }
+.staff-login--footer { font-size:11px; color:#7a7a8e; text-decoration:none; padding:4px 8px; border-radius:6px; white-space:nowrap; }
+.staff-login--footer:hover { color:var(--navy); background:rgba(60,59,110,.05); }
+.nav a.staff-login:focus-visible,
+.staff-login--footer:focus-visible {
+  outline:2px solid var(--navy);
+  outline-offset:2px;
+  border-radius:4px;
+}
 
 main { flex:1; min-height:0; position:relative; overflow:hidden; }
 .slide {

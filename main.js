@@ -5,6 +5,7 @@ const durFor=i=>i===0?12000:DUR;let cur=0,timer=null,paused=false,chatOpen=false
 names.forEach((n,i)=>{const a=document.createElement('a');a.textContent=n;a.onclick=()=>go(i);nav.appendChild(a);
  const d=document.createElement('button');d.className='dot';d.setAttribute('aria-label',n);d.onclick=()=>go(i);dots.appendChild(d)});
 const pp=document.createElement('button');pp.className='pp';pp.textContent='Pause';pp.onclick=()=>{paused=!paused;pp.textContent=paused?'Play':'Pause';sched()};dots.appendChild(pp);
+const staffNav=document.createElement('a');staffNav.textContent='Staff Login';staffNav.href='staff/dashboard.html';staffNav.className='staff-login';nav.appendChild(staffNav);
 function render(){if(cur===0)showHero(0);slides.forEach((s,i)=>{s.classList.toggle('on',i===cur);s.classList.toggle('prev',i<cur)});
  [...nav.children].forEach((a,i)=>a.classList.toggle('on',i===cur));
  [...dots.querySelectorAll('.dot')].forEach((d,i)=>{d.classList.remove('on');if(i===cur){void d.offsetWidth;d.classList.add('on');d.style.setProperty('--dur',durFor(cur)+'ms')}});
