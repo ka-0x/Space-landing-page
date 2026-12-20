@@ -9,7 +9,7 @@
 </head>
 <body class="staff-body">
   <main class="staff-shell">
-    <p id="vms-demo-banner" hidden style="padding:10px 14px;border-radius:8px;background:#fff2cc;color:#684d00;font-weight:700;text-align:center">
+    <p id="vms-demo-banner" class="vms-demo-banner" hidden>
       DEMO — synthetic data only · local database
     </p>
     <section class="staff-login vms-card" id="staff-login">
@@ -231,6 +231,8 @@
           <label>Paused message<input id="paused-message"></label>
           <button type="button" class="vms-primary" id="save-settings">SAVE SETTINGS</button>
           <button type="button" class="vms-secondary" id="rotate-qr">OPEN QR SESSION</button>
+          <button type="button" class="vms-secondary" id="open-onsite-checkin">OPEN ON-SITE CHECK-IN</button>
+          <small id="onsite-result" aria-live="polite"></small>
           <div id="coordinator-kiosk-controls" hidden>
             <label>Kiosk name<input id="kiosk-name" placeholder="Mtaani iPad"></label>
             <button type="button" class="vms-secondary" id="provision-kiosk">CREATE ONE-TIME IPAD PAIRING</button>
@@ -273,7 +275,7 @@
           <button type="button" class="vms-secondary" id="visitor-search-button">SEARCH</button>
           <div class="staff-table-wrap">
             <table>
-              <thead><tr><th>Name</th><th>Phone</th><th>Phone verification</th><th>Status</th><th>Action</th></tr></thead>
+              <thead><tr><th>Name</th><th>Phone</th><th>Phone verification</th><th>Status</th><th>Checkout token</th><th>Action</th></tr></thead>
               <tbody id="visitor-table"></tbody>
             </table>
           </div>
@@ -404,9 +406,6 @@
   </main>
 
   <script src="../chatbot/config.js"></script>
-  <script>
-    document.getElementById("vms-demo-banner").hidden = !window.AMERICAN_SPACES_DEMO_MODE;
-  </script>
   <script src="dashboard.bundle.js"></script>
 </body>
 </html>

@@ -9,7 +9,7 @@
 </head>
 <body>
   <main class="vms-shell">
-    <p id="vms-demo-banner" hidden style="padding:10px 14px;border-radius:8px;background:#fff2cc;color:#684d00;font-weight:700;text-align:center">
+    <p id="vms-demo-banner" class="vms-demo-banner" hidden>
       DEMO — synthetic data only · local database
     </p>
     <header class="vms-brand" aria-label="American Corner Mtaani">
@@ -47,7 +47,6 @@
         <button type="button" class="vms-secondary" data-view="returning">RETURNING VISITOR</button>
       </div>
       <button type="button" class="vms-secondary" data-view="pin-setup">FINISH ACCOUNT SETUP</button>
-      <button type="button" class="vms-secondary" data-view="events">UPCOMING PROGRAMMES</button>
       <details id="kiosk-pairing-panel" class="vms-help">
         <summary>Set up this iPad</summary>
         <form id="kiosk-pair-form">
@@ -138,7 +137,6 @@
       <button type="button" class="vms-primary" id="checkin-action" hidden>CHECK IN</button>
       <button type="button" class="vms-danger" id="checkout-action" hidden>CHECK OUT</button>
       <button type="button" class="vms-secondary" id="request-action" hidden>SUBMIT A QUESTION OR REQUEST</button>
-      <button type="button" class="vms-secondary" data-view="events">UPCOMING PROGRAMMES</button>
       <button type="button" class="vms-secondary" id="passkey-register" hidden>ADD A PASSKEY</button>
       <p class="vms-help" id="passkey-help" hidden>Add a discoverable passkey for future sign-ins. Existing passkeys stay registered unless you revoke them.</p>
       <button type="button" class="vms-text" id="passkey-revoke" hidden>REVOKE MY PASSKEYS</button>
@@ -184,9 +182,6 @@
   </main>
 
   <script src="chatbot/config.js"></script>
-  <script>
-    document.getElementById("vms-demo-banner").hidden = !window.AMERICAN_SPACES_DEMO_MODE;
-  </script>
   <script src="vms/visitor.bundle.js"></script>
 </body>
 </html>

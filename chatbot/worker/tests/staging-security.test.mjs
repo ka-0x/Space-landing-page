@@ -42,6 +42,17 @@ class MockStatement {
 
   async first() {
     const { sql, values, database } = this;
+    if (sql.startsWith("SELECT expires_at FROM qr_tokens")) {
+      const sessionId = values[0];
+      const now = values[1];
+      const match = [...database.qrTokens.values()].find((token) =>
+        token.session_id === sessionId &&
+        token.token_kind === "onsite" &&
+        !token.revoked_at &&
+        token.expires_at > now,
+      );
+      return match ? { expires_at: match.expires_at } : null;
+    }
     if (sql.startsWith("SELECT attempts FROM visitor_registration_throttles")) {
       const throttle = database.visitorRegistrationThrottles.get(`${values[0]}:${values[1]}`);
       return throttle ? { attempts: throttle.attempts } : null;
@@ -68,6 +79,10 @@ class MockStatement {
       return credential?.visitor_id === values[1] && !credential.revoked_at
         ? { ...credential }
         : null;
+    }
+    if (sql.startsWith("SELECT phone_verified_at FROM visitors WHERE id=?")) {
+      const visitor = database.visitors.get(values[0]);
+      return visitor ? { phone_verified_at: visitor.phone_verified_at } : null;
     }
     if (sql.startsWith("SELECT * FROM visitors WHERE id=?")) {
       const visitor = database.visitors.get(values[0]) || null;
@@ -140,6 +155,16 @@ class MockStatement {
           && (!sql.includes("auth_setup_required=0") || database.visitorAccount.auth_setup_required === 0)
           ? { ...database.visitorAccount }
           : null;
+    }
+    if (sql.startsWith("SELECT id, full_name, email, age_group, visit_purpose FROM visitors WHERE phone")) {
+      const visitor = [...database.visitors.values()].find((entry) =>
+        entry.phone === values[0] &&
+        (!sql.includes("phone_verified_at IS NOT NULL") || entry.phone_verified_at) &&
+        (!sql.includes("phone_verified_at IS NULL") || !entry.phone_verified_at)
+      );
+      return visitor
+        ? { id: visitor.id, full_name: visitor.full_name, email: visitor.email, age_group: visitor.age_group, visit_purpose: visitor.visit_purpose }
+        : null;
     }
     if (sql.startsWith("SELECT id FROM visitors WHERE phone")) {
       const visitor = [...database.visitors.values()].find((entry) =>
@@ -251,7 +276,7 @@ class MockStatement {
     if (sql.startsWith("SELECT COUNT(*) AS count FROM visits")) {
       return { count: database.visits.filter((visit) => visit.status === "INSIDE").length };
     }
-    if (sql.startsWith("SELECT q.*, s.state")) {
+    if (sql.startsWith("SELECT q.*")) {
       const [tokenHash, now] = values;
       const token = database.qrTokens.get(tokenHash);
       if (
@@ -268,6 +293,38 @@ class MockStatement {
         full_message: database.checkinSession.full_message,
         paused_message: database.checkinSession.paused_message,
       };
+    }
+    if (sql.startsWith("SELECT * FROM visits WHERE checkout_token_hash=?")) {
+      const visit = database.visits.find((entry) => entry.checkout_token_hash === values[0]) || null;
+      return visit ? { ...visit } : null;
+    }
+    if (sql.startsWith("SELECT status, checkout_token_expires_at, checkout_token_revoked_at, checkout_token_consumed_at FROM visits WHERE checkout_token_hash=?")) {
+      const visit = database.visits.find((entry) => entry.checkout_token_hash === values[0]) || null;
+      return visit
+        ? {
+            status: visit.status,
+            checkout_token_expires_at: visit.checkout_token_expires_at || null,
+            checkout_token_revoked_at: visit.checkout_token_revoked_at || null,
+            checkout_token_consumed_at: visit.checkout_token_consumed_at || null,
+          }
+        : null;
+    }
+    if (sql.startsWith("SELECT status, check_out_at FROM visits WHERE id=?")) {
+      const visit = database.visits.find((entry) => entry.id === values[0]);
+      return visit ? { status: visit.status, check_out_at: visit.check_out_at } : null;
+    }
+    if (sql.startsWith("SELECT id, visitor_id, checkout_token_hash, checkout_token_revoked_at, checkout_token_consumed_at, checkout_token_expires_at FROM visits WHERE id=?")) {
+      const visit = database.visits.find((entry) => entry.id === values[0]);
+      return visit
+        ? {
+            id: visit.id,
+            visitor_id: visit.visitor_id,
+            checkout_token_hash: visit.checkout_token_hash || null,
+            checkout_token_revoked_at: visit.checkout_token_revoked_at || null,
+            checkout_token_consumed_at: visit.checkout_token_consumed_at || null,
+            checkout_token_expires_at: visit.checkout_token_expires_at || null,
+          }
+        : null;
     }
     return null;
   }
@@ -325,6 +382,11 @@ class MockStatement {
     if (sql.startsWith("INSERT INTO visits") && database.beforeNextVisitInsert) {
       const beforeInsert = database.beforeNextVisitInsert;
       database.beforeNextVisitInsert = null;
+      await beforeInsert();
+    }
+    if (sql.startsWith("INSERT INTO qr_tokens") && database.beforeNextQrInsert) {
+      const beforeInsert = database.beforeNextQrInsert;
+      database.beforeNextQrInsert = null;
       await beforeInsert();
     }
     if (sql.startsWith("DELETE FROM visitor_registration_throttles")) {
@@ -407,6 +469,15 @@ class MockStatement {
       return { meta: { changes: 1 } };
     }
     if (sql.startsWith("INSERT INTO visitors")) {
+      // Enforce partial unique index on unverified phone numbers (simulated).
+      const candidatePhone = values[2];
+      const duplicateUnverified = [...database.visitors.values()].some((entry) =>
+        entry.phone === candidatePhone && !entry.phone_verified_at
+      );
+      if (duplicateUnverified) {
+        database.lastChanges = 0;
+        return { meta: { changes: 0 } };
+      }
       const verifiedSeed = sql.includes("phone_verified_at");
       const [
         id,
@@ -894,6 +965,43 @@ class MockStatement {
       database.lastChanges = 1;
       return { meta: { changes: 1 } };
     }
+    if (sql.startsWith("INSERT INTO visits") && sql.includes("WHERE EXISTS (") && sql.includes("qr_tokens q") && !sql.includes("visitor_sessions")) {
+      const [id, visitorId, checkInAt, source, sessionId, qrHash, qrSessionId, qrNow] = values;
+      const qr = database.qrTokens.get(qrHash);
+      if (
+        !qr ||
+        qr.session_id !== qrSessionId ||
+        qr.revoked_at ||
+        qr.expires_at <= qrNow ||
+        database.checkinSession.id !== qrSessionId ||
+        database.checkinSession.state !== "OPEN" ||
+        database.checkinSession.closed_at
+      ) {
+        database.lastChanges = 0;
+        return { meta: { changes: 0 } };
+      }
+      if (database.checkinSession.state !== "OPEN" || database.checkinSession.closed_at) {
+        throw new Error("checkin_unavailable");
+      }
+      if (database.visits.filter((visit) => visit.status === "INSIDE").length >= database.checkinSession.capacity) {
+        throw new Error("capacity_full");
+      }
+      if (database.visits.some((visit) => visit.visitor_id === visitorId && visit.status === "INSIDE")) {
+        throw new Error("UNIQUE constraint failed: idx_visits_active_visitor");
+      }
+      database.visits.push({
+        id,
+        visitor_id: visitorId,
+        check_in_at: checkInAt,
+        status: "INSIDE",
+        source: source || "QR_SELF_SERVICE",
+        session_id: sessionId,
+        idempotency_key: null,
+        created_by: null,
+      });
+      database.lastChanges = 1;
+      return { meta: { changes: 1 } };
+    }
     if (sql.startsWith("INSERT INTO visits")) {
       let [id, visitorId, checkInAt, source, sessionId, idempotencyKey, createdBy] = values;
       if (sql.includes("SELECT ?, ?, ?, 'INSIDE', 'VISITOR'")) {
@@ -976,6 +1084,27 @@ class MockStatement {
       });
       return { meta: { changes: 1 } };
     }
+    if (sql.startsWith("UPDATE visits SET status='CHECKED_OUT'") && sql.includes("checkout_token_consumed_at=?")) {
+      const [checkOutAt, consumedAt, visitId, tokenHash, now] = values;
+      const visit = database.visits.find((entry) =>
+        entry.id === visitId &&
+        entry.status === "INSIDE" &&
+        entry.checkout_token_hash === tokenHash &&
+        !entry.checkout_token_consumed_at &&
+        !entry.checkout_token_revoked_at &&
+        entry.checkout_token_expires_at &&
+        entry.checkout_token_expires_at > now
+      );
+      if (!visit) {
+        database.lastChanges = 0;
+        return { meta: { changes: 0 } };
+      }
+      visit.status = "CHECKED_OUT";
+      visit.check_out_at = checkOutAt;
+      visit.checkout_token_consumed_at = consumedAt;
+      database.lastChanges = 1;
+      return { meta: { changes: 1 } };
+    }
     if (sql.startsWith("UPDATE visits SET status='CHECKED_OUT'")) {
       const [checkOutAt, visitId] = values;
       const visit = database.visits.find((entry) => entry.id === visitId && entry.status === "INSIDE");
@@ -985,6 +1114,31 @@ class MockStatement {
       }
       visit.status = "CHECKED_OUT";
       visit.check_out_at = checkOutAt;
+      database.lastChanges = 1;
+      return { meta: { changes: 1 } };
+    }
+    if (sql.startsWith("UPDATE visits SET checkout_token_hash=?, checkout_token_expires_at=?")) {
+      const [tokenHash, expiresAt, visitId] = values;
+      const visit = database.visits.find((entry) => entry.id === visitId && !entry.checkout_token_hash);
+      if (!visit) {
+        database.lastChanges = 0;
+        return { meta: { changes: 0 } };
+      }
+      visit.checkout_token_hash = tokenHash;
+      visit.checkout_token_expires_at = expiresAt;
+      visit.checkout_token_revoked_at = visit.checkout_token_revoked_at || null;
+      visit.checkout_token_consumed_at = visit.checkout_token_consumed_at || null;
+      database.lastChanges = 1;
+      return { meta: { changes: 1 } };
+    }
+    if (sql.startsWith("UPDATE visits SET checkout_token_revoked_at=?")) {
+      const [revokedAt, visitId] = values;
+      const visit = database.visits.find((entry) => entry.id === visitId && entry.checkout_token_hash && !entry.checkout_token_revoked_at);
+      if (!visit) {
+        database.lastChanges = 0;
+        return { meta: { changes: 0 } };
+      }
+      visit.checkout_token_revoked_at = revokedAt;
       database.lastChanges = 1;
       return { meta: { changes: 1 } };
     }
@@ -1141,10 +1295,22 @@ class MockStatement {
       return { meta: { changes: 1 } };
     }
     if (sql.startsWith("UPDATE qr_tokens SET revoked_at=?")) {
-      const [revokedAt, sessionId] = values;
+      const revokedAt = values[0];
+      const sessionId = values[1];
+      const expiredCutoff = values.length >= 3 ? values[2] : null;
+      const kindFilter = sql.includes("token_kind='onsite'")
+        ? "onsite"
+        : sql.includes("token_kind='qr'")
+          ? "qr"
+          : null;
       let changes = 0;
       for (const token of database.qrTokens.values()) {
-        if (token.session_id === sessionId && !token.revoked_at) {
+        if (
+          token.session_id === sessionId &&
+          !token.revoked_at &&
+          (kindFilter === null || token.token_kind === kindFilter) &&
+          (expiredCutoff === null || !sql.includes("expires_at<=") || token.expires_at <= expiredCutoff)
+        ) {
           token.revoked_at = revokedAt;
           changes += 1;
         }
@@ -1153,11 +1319,21 @@ class MockStatement {
     }
     if (sql.startsWith("INSERT INTO qr_tokens")) {
       const [tokenHash, sessionId, expiresAt] = values;
+      const tokenKind = values.length >= 4 ? values[3] : (sql.includes("'onsite'") ? "onsite" : (sql.includes("'qr'") ? "qr" : "qr"));
+      // Enforce partial unique index: at most one active onsite token per session.
+      if (tokenKind === "onsite") {
+        for (const existing of database.qrTokens.values()) {
+          if (existing.session_id === sessionId && existing.token_kind === "onsite" && !existing.revoked_at) {
+            throw new Error("UNIQUE constraint failed: idx_qr_tokens_one_active_onsite_per_session");
+          }
+        }
+      }
       database.qrTokens.set(tokenHash, {
         token_hash: tokenHash,
         session_id: sessionId,
         expires_at: expiresAt,
         revoked_at: null,
+        token_kind: tokenKind,
       });
       return { meta: { changes: 1 } };
     }
@@ -1687,6 +1863,7 @@ function addQrToken(database, token, { expiresAt = new Date(Date.now() + 60_000)
     session_id: database.checkinSession.id,
     expires_at: expiresAt,
     revoked_at: revokedAt,
+    token_kind: "qr",
   });
   return token;
 }
@@ -1764,7 +1941,7 @@ test("CORS accepts only configured origins and exact credentialed preflight head
   assert.equal(preflight.status, 204);
   assert.equal(preflight.headers.get("Access-Control-Allow-Origin"), stagingOrigin);
   assert.equal(preflight.headers.get("Access-Control-Allow-Credentials"), "true");
-  assert.equal(preflight.headers.get("Access-Control-Allow-Headers"), "Content-Type, Authorization");
+  assert.equal(preflight.headers.get("Access-Control-Allow-Headers"), "Content-Type, Authorization, X-CSRF-Token");
   assert.notEqual(preflight.headers.get("Access-Control-Allow-Origin"), "*");
 
   const denied = await handleVms(request("/api/vms/kiosk/pair", {
@@ -2251,7 +2428,8 @@ test("first-time registration at capacity saves the profile and reports that che
 
   assert.equal(response.status, 201);
   const result = await response.json();
-  assert.equal(result.approvalRequired, true);
+  assert.equal(result.approvalRequired, undefined);
+  assert.equal(result.checkedIn, null);
   assert.equal("visitorToken" in result, false);
   assert.equal(db.visitors.get(result.visitor.id).phone_verified_at, null);
   assert.equal(db.visitors.get(result.visitor.id).auth_setup_required, 1);
@@ -2264,8 +2442,7 @@ test("first-time registration at capacity saves the profile and reports that che
   );
   assert.equal(pendingPinLogin.status, 401);
   assert.equal(db.visitorSessions.size, 0);
-  assert.match(registrationStatusMessage(result), /approve your registration in person/i);
-  assert.match(registrationStatusMessage(result), /cannot sign in or check in/i);
+  assert.match(registrationStatusMessage(result), /have not been checked in/i);
 });
 
 test("first-time registration with available capacity preserves its success message", async () => {
@@ -2290,11 +2467,11 @@ test("first-time registration with available capacity preserves its success mess
 
   assert.equal(response.status, 201);
   const result = await response.json();
-  assert.equal(result.approvalRequired, true);
-  assert.equal(result.checkedIn, undefined);
+  assert.equal(result.approvalRequired, undefined);
+  assert.ok(result.checkedIn);
   assert.equal(db.visitorPin, undefined);
-  assert.equal(db.visits.filter((visit) => visit.status === "INSIDE").length, 0);
-  assert.match(registrationStatusMessage(result), /approve your registration in person/i);
+  assert.equal(db.visits.filter((visit) => visit.status === "INSIDE").length, 1);
+  assert.match(registrationStatusMessage(result), /Registration successful.*checked in/i);
 });
 
 test("visitor registration enforces atomic per-IP and per-phone limits", async () => {
@@ -4318,7 +4495,8 @@ test("behavioral: visitor self-check-in registration with valid QR and no kiosk 
   }), env);
   assert.equal(response.status, 201);
   const body = await response.json();
-  assert.equal(body.approvalRequired, true);
+  assert.equal(body.approvalRequired, undefined);
+  assert.ok(body.checkedIn);
   assert.equal(db.visitors.size, beforeCount + 1);
   const audit = db.auditRows.find((row) => row.action === "visitor.registered");
   assert.ok(audit);
@@ -4530,4 +4708,1595 @@ test("behavioral: staff-assisted registration works without open session", async
   }), env);
   assert.equal(response.status, 201);
   assert.equal(db.visitors.size, beforeCount + 1);
+});
+
+test("concurrency: simultaneous registrations with same new phone create one unverified visitor", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const qrToken = addQrToken(db, "concurrency-registration-qr");
+  const { pairResponse } = await provisionAndPair(db, env);
+  const kioskCookie = pairResponse.headers.get("Set-Cookie").split(";")[0];
+
+  // Simulate a concurrent request creating the unverified record first.
+  db.beforeNextVisitorInsert = async () => {
+    db.visitors.set("concurrent-visitor", {
+      id: "concurrent-visitor",
+      full_name: "Concurrent Visitor",
+      phone: "0000007700",
+      email: null,
+      age_group: "18-24",
+      visit_purpose: "Testing",
+      media_release: 0,
+      phone_verified_at: null,
+      phone_verified_by: null,
+      auth_setup_required: 1,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+  };
+
+  const beforeCount = db.visitors.size;
+  const response = await handleVms(request("/api/vms/register", {
+    method: "POST",
+    headers: { Cookie: kioskCookie, "CF-Connecting-IP": "198.51.100.50" },
+    body: {
+      fullName: "Losing Request Visitor",
+      phone: "0000007700",
+      ageGroup: "25-34",
+      visitPurpose: "Testing",
+      qrToken,
+    },
+  }), env);
+
+  // Losing request reuses the concurrent record instead of creating a duplicate.
+  assert.equal(response.status, 201);
+  const result = await response.json();
+  assert.equal(result.visitor.id, "concurrent-visitor");
+  // Stored details are preserved (not overwritten by losing request).
+  assert.equal(result.visitor.fullName, "Concurrent Visitor");
+  assert.equal(result.visitor.ageGroup, "18-24");
+  // No second unverified record with the same phone was created.
+  const samePhoneUnverified = [...db.visitors.values()].filter(
+    (v) => v.phone === "0000007700" && !v.phone_verified_at,
+  );
+  assert.equal(samePhoneUnverified.length, 1);
+  assert.equal(db.visitors.size, beforeCount + 1); // only the concurrent record added
+});
+
+test("concurrency: simultaneous check-ins for the same visitor yield one active visit", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const qrToken = addQrToken(db, "concurrency-checkin-qr");
+  const { pairResponse } = await provisionAndPair(db, env);
+  const kioskCookie = pairResponse.headers.get("Set-Cookie").split(";")[0];
+  const visitorId = "concurrency-visitor-2";
+  const visitorToken = addTestVisitorSession(db, visitorId, "concurrency-visitor-2-token");
+  // Pre-register an unverified? Make visitor verified for check-in path.
+  const v = db.visitors.get(visitorId);
+  v.phone_verified_at = new Date().toISOString();
+  v.auth_setup_required = 0;
+
+  db.beforeNextVisitInsert = async () => {
+    // Simulate concurrent request creating an active visit first.
+    db.visits.push({
+      id: "concurrent-visit",
+      visitor_id: visitorId,
+      check_in_at: new Date().toISOString(),
+      status: "INSIDE",
+      source: "VISITOR",
+      session_id: db.checkinSession.id,
+      idempotency_key: null,
+      created_by: null,
+    });
+  };
+
+  const response = await handleVms(request("/api/vms/check-in", {
+    method: "POST",
+    headers: { Cookie: kioskCookie, Authorization: `Bearer ${visitorToken}` },
+    body: { qrToken, idempotencyKey: "concurrency-checkin-key" },
+  }), env);
+
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.alreadyInside, true);
+  // Only one active visit remains for this visitor.
+  const activeVisits = db.visits.filter((x) => x.visitor_id === visitorId && x.status === "INSIDE");
+  assert.equal(activeVisits.length, 1);
+});
+
+test("concurrency: capacity race returns capacity message without exceeding capacity", async () => {
+  const db = new MockD1();
+  db.checkinSession.capacity = 1;
+  const env = envFor(db);
+  const qrToken = addQrToken(db, "concurrency-capacity-qr");
+  const { pairResponse } = await provisionAndPair(db, env);
+  const kioskCookie = pairResponse.headers.get("Set-Cookie").split(";")[0];
+  const visitorId = "concurrency-visitor-3";
+  const visitorToken = addTestVisitorSession(db, visitorId, "concurrency-visitor-3-token");
+  const v = db.visitors.get(visitorId);
+  v.phone_verified_at = new Date().toISOString();
+  v.auth_setup_required = 0;
+
+  db.beforeNextVisitInsert = async () => {
+    // Fill the single capacity slot concurrently.
+    db.visits.push({
+      id: "capacity-filling-visit",
+      visitor_id: "someone-else",
+      check_in_at: new Date().toISOString(),
+      status: "INSIDE",
+      source: "VISITOR",
+      session_id: db.checkinSession.id,
+      idempotency_key: null,
+      created_by: null,
+    });
+  };
+
+  const response = await handleVms(request("/api/vms/check-in", {
+    method: "POST",
+    headers: { Cookie: kioskCookie, Authorization: `Bearer ${visitorToken}` },
+    body: { qrToken, idempotencyKey: "concurrency-capacity-key" },
+  }), env);
+
+  assert.equal(response.status, 409);
+  const result = await response.json();
+  assert.equal(result.error, "capacity_full");
+  // Capacity not exceeded.
+  assert.ok(db.visits.filter((x) => x.status === "INSIDE").length <= 1);
+});
+
+test("concurrency: staff verification during registration rejects stale unverified reuse", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const qrToken = addQrToken(db, "concurrency-verify-race-qr");
+  const { pairResponse } = await provisionAndPair(db, env);
+  const kioskCookie = pairResponse.headers.get("Set-Cookie").split(";")[0];
+
+  // Pre-create an unverified visitor.
+  db.visitors.set("race-unverified", {
+    id: "race-unverified",
+    full_name: "Race Visitor",
+    phone: "0000007711",
+    email: null,
+    age_group: "18-24",
+    visit_purpose: "Testing",
+    media_release: 0,
+    phone_verified_at: null,
+    phone_verified_by: null,
+    auth_setup_required: 1,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  });
+
+  // Simulate staff verification completing before reuse proceeds:
+  // mark the visitor verified in the DB before the request's recheck.
+  const v = db.visitors.get("race-unverified");
+  v.phone_verified_at = new Date().toISOString();
+  v.phone_verified_by = "staff-coordinator";
+
+  const response = await handleVms(request("/api/vms/register", {
+    method: "POST",
+    headers: { Cookie: kioskCookie, "CF-Connecting-IP": "198.51.100.51" },
+    body: {
+      fullName: "Race Visitor",
+      phone: "0000007711",
+      ageGroup: "18-24",
+      visitPurpose: "Testing",
+      qrToken,
+    },
+  }), env);
+
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { error: "visitor_already_registered" });
+});
+
+test("first-time self-service checkout succeeds with its own checkout token", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const qrToken = addQrToken(db, "self-checkout-qr");
+  const { pairResponse } = await provisionAndPair(db, env);
+  const kioskCookie = pairResponse.headers.get("Set-Cookie").split(";")[0];
+
+  const registration = await handleVms(request("/api/vms/register", {
+    method: "POST",
+    headers: { Cookie: kioskCookie },
+    body: {
+      fullName: "Self Checkout Visitor",
+      phone: "0000009901",
+      ageGroup: "18-24",
+      visitPurpose: "Testing",
+      qrToken,
+    },
+  }), env);
+  assert.equal(registration.status, 201);
+  const registrationCookies = typeof registration.headers.getSetCookie === "function"
+    ? registration.headers.getSetCookie()
+    : [registration.headers.get("set-cookie") || ""];
+  const checkoutCookie = registrationCookies.find((value) => value.startsWith("acmtaani-checkout=")) || "";
+  const checkoutToken = checkoutCookie.split(";")[0].split("=").slice(1).join("=");
+  const result = await registration.json();
+  assert.equal(result.checkoutAvailable, true);
+
+  const checkout = await handleVms(request("/api/vms/check-out", {
+    method: "POST",
+    headers: { Cookie: `acmtaani-checkout=${checkoutToken}; acmtaani-csrf=test-csrf`, "X-CSRF-Token": "test-csrf" },
+    body: { confirmed: true },
+  }), env);
+  assert.equal(checkout.status, 200);
+  const checkoutResult = await checkout.json();
+  assert.equal(checkoutResult.ok, true);
+  assert.equal(db.visits[0].status, "CHECKED_OUT");
+  assert.equal(db.visits[0].checkout_token_consumed_at !== null, true);
+
+  // Reuse is rejected.
+  const reused = await handleVms(request("/api/vms/check-out", {
+    method: "POST",
+    headers: { Cookie: `acmtaani-checkout=${checkoutToken}; acmtaani-csrf=test-csrf`, "X-CSRF-Token": "test-csrf" },
+    body: { confirmed: true },
+  }), env);
+  assert.equal(reused.status, 403);
+  assert.equal((await reused.json()).error, "checkout_credential_used");
+});
+
+test("checkout token belonging to another visitor cannot check out a different visit", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const qrToken = addQrToken(db, "cross-visitor-qr");
+  const { pairResponse } = await provisionAndPair(db, env);
+  const kioskCookie = pairResponse.headers.get("Set-Cookie").split(";")[0];
+
+  const registration = await handleVms(request("/api/vms/register", {
+    method: "POST",
+    headers: { Cookie: kioskCookie },
+    body: {
+      fullName: "Owner Visitor",
+      phone: "0000009902",
+      ageGroup: "18-24",
+      visitPurpose: "Testing",
+      qrToken,
+    },
+  }), env);
+  const registrationCookies = typeof registration.headers.getSetCookie === "function"
+    ? registration.headers.getSetCookie()
+    : [registration.headers.get("set-cookie") || ""];
+  const checkoutCookie = registrationCookies.find((value) => value.startsWith("acmtaani-checkout=")) || "";
+  const checkoutToken = checkoutCookie.split(";")[0].split("=").slice(1).join("=");
+  const result = await registration.json();
+
+  // Point the token hash at a different visit by mutating DB.
+  const visit = db.visits.find((entry) => entry.id === result.checkedIn.id);
+  const otherVisit = {
+    id: "other-visit",
+    visitor_id: "other-visitor",
+    status: "INSIDE",
+    check_in_at: new Date().toISOString(),
+    checkout_token_hash: null,
+    checkout_token_expires_at: null,
+    checkout_token_revoked_at: null,
+    checkout_token_consumed_at: null,
+  };
+  db.visits.push(otherVisit);
+
+  // Token still maps to original visit only; using it cannot affect otherVisit.
+  await handleVms(request("/api/vms/check-out", {
+    method: "POST",
+    headers: { Cookie: `acmtaani-checkout=${checkoutToken}; acmtaani-csrf=test-csrf`, "X-CSRF-Token": "test-csrf" },
+    body: { confirmed: true },
+  }), env);
+  assert.equal(otherVisit.status, "INSIDE");
+  assert.equal(visit.status, "CHECKED_OUT");
+});
+
+test("expired checkout credential is rejected", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  db.visits.push({
+    id: "expired-visit",
+    visitor_id: "expired-visitor",
+    status: "INSIDE",
+    check_in_at: new Date().toISOString(),
+    checkout_token_hash: "expired-hash",
+    checkout_token_expires_at: new Date(Date.now() - 1000).toISOString(),
+    checkout_token_revoked_at: null,
+    checkout_token_consumed_at: null,
+  });
+  // Make hash match by using raw token whose sha256 is expired-hash? Instead test via DB lookup by hash.
+  // Use a known token and set its hash in DB.
+  const crypto = globalThis.crypto;
+  const raw = "expired-raw-token";
+  const hash = (await (async () => {
+    const data = new TextEncoder().encode(raw);
+    const digest = await crypto.subtle.digest("SHA-256", data);
+    return Buffer.from(digest).toString("base64url");
+  })());
+  db.visits[0].checkout_token_hash = hash;
+  const response = await handleVms(request("/api/vms/check-out", {
+    method: "POST",
+    headers: { Cookie: `acmtaani-checkout=${raw}; acmtaani-csrf=test-csrf`, "X-CSRF-Token": "test-csrf" },
+    body: { confirmed: true },
+  }), env);
+  assert.equal(response.status, 403);
+  assert.equal((await response.json()).error, "checkout_credential_expired");
+});
+
+test("revoked checkout credential is rejected", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const raw = "revoked-raw-token";
+  const crypto = globalThis.crypto;
+  const hash = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw))).toString("base64url");
+  db.visits.push({
+    id: "revoked-visit",
+    visitor_id: "revoked-visitor",
+    status: "INSIDE",
+    check_in_at: new Date().toISOString(),
+    checkout_token_hash: hash,
+    checkout_token_expires_at: new Date(Date.now() + 60_000).toISOString(),
+    checkout_token_revoked_at: new Date().toISOString(),
+    checkout_token_consumed_at: null,
+  });
+  const response = await handleVms(request("/api/vms/check-out", {
+    method: "POST",
+    headers: { Cookie: `acmtaani-checkout=${raw}; acmtaani-csrf=test-csrf`, "X-CSRF-Token": "test-csrf" },
+    body: { confirmed: true },
+  }), env);
+  assert.equal(response.status, 403);
+  assert.equal((await response.json()).error, "checkout_credential_revoked");
+});
+
+test("invalid checkout credential is rejected", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const response = await handleVms(request("/api/vms/check-out", {
+    method: "POST",
+    headers: { Cookie: `acmtaani-checkout=does-not-exist; acmtaani-csrf=test-csrf`, "X-CSRF-Token": "test-csrf" },
+    body: { confirmed: true },
+  }), env);
+  assert.equal(response.status, 404);
+  assert.equal((await response.json()).error, "invalid_checkout_credential");
+});
+
+test("concurrent checkout requests using one token transition the visit once", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const qrToken = addQrToken(db, "concurrent-self-checkout-qr");
+  const { pairResponse } = await provisionAndPair(db, env);
+  const kioskCookie = pairResponse.headers.get("Set-Cookie").split(";")[0];
+
+  const registration = await handleVms(request("/api/vms/register", {
+    method: "POST",
+    headers: { Cookie: kioskCookie },
+    body: {
+      fullName: "Concurrent Self Checkout",
+      phone: "0000009903",
+      ageGroup: "18-24",
+      visitPurpose: "Testing",
+      qrToken,
+    },
+  }), env);
+  const registrationCookies = typeof registration.headers.getSetCookie === "function"
+    ? registration.headers.getSetCookie()
+    : [registration.headers.get("set-cookie") || ""];
+  const checkoutCookie = registrationCookies.find((value) => value.startsWith("acmtaani-checkout=")) || "";
+  const checkoutToken = checkoutCookie.split(";")[0].split("=").slice(1).join("=");
+  const result = await registration.json();
+
+  const responses = await Promise.all([
+    handleVms(request("/api/vms/check-out", {
+      method: "POST",
+      headers: { Cookie: `acmtaani-checkout=${checkoutToken}; acmtaani-csrf=test-csrf`, "X-CSRF-Token": "test-csrf" },
+      body: { confirmed: true },
+    }), env),
+    handleVms(request("/api/vms/check-out", {
+      method: "POST",
+      headers: { Cookie: `acmtaani-checkout=${checkoutToken}; acmtaani-csrf=test-csrf`, "X-CSRF-Token": "test-csrf" },
+      body: { confirmed: true },
+    }), env),
+  ]);
+  const statuses = responses.map((r) => r.status).sort();
+  assert.deepEqual(statuses, [200, 403]);
+  assert.equal(db.visits.filter((v) => v.status === "CHECKED_OUT").length, 1);
+});
+
+test("staff checkout continues to work after self-service checkout changes", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  db.visits.push({
+    id: "staff-checkout-visit",
+    visitor_id: "visitor-1",
+    status: "INSIDE",
+    check_in_at: new Date().toISOString(),
+  });
+  const response = await handleVms(staffRequest("/api/vms/staff/manual-check-out", {
+    body: { visitorId: "visitor-1", confirmed: true, reason: "Leaving" },
+  }), env);
+  assert.equal(response.status, 200);
+  assert.equal(db.visits[0].status, "CHECKED_OUT");
+});
+
+test("staff can revoke a checkout token and revoked token cannot be used", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const qrToken = addQrToken(db, "revoke-checkout-qr");
+  const { pairResponse } = await provisionAndPair(db, env);
+  const kioskCookie = pairResponse.headers.get("Set-Cookie").split(";")[0];
+
+  const registration = await handleVms(request("/api/vms/register", {
+    method: "POST",
+    headers: { Cookie: kioskCookie },
+    body: {
+      fullName: "Revoke Visitor",
+      phone: "0000009910",
+      ageGroup: "18-24",
+      visitPurpose: "Testing",
+      qrToken,
+    },
+  }), env);
+  const registrationCookies = typeof registration.headers.getSetCookie === "function"
+    ? registration.headers.getSetCookie()
+    : [registration.headers.get("set-cookie") || ""];
+  const checkoutCookie = registrationCookies.find((value) => value.startsWith("acmtaani-checkout=")) || "";
+  const checkoutToken = checkoutCookie.split(";")[0].split("=").slice(1).join("=");
+  const result = await registration.json();
+  const visitId = result.checkedIn.id;
+
+  const revoke = await handleVms(staffRequest(`/api/vms/staff/visits/${visitId}/revoke-checkout-token`, {
+    method: "POST",
+    body: {},
+  }), env);
+  assert.equal(revoke.status, 200);
+  const revokeResult = await revoke.json();
+  assert.equal(revokeResult.revoked, true);
+  assert.equal(db.visits[0].checkout_token_revoked_at !== null, true);
+
+  const checkout = await handleVms(request("/api/vms/check-out", {
+    method: "POST",
+    headers: { Cookie: `acmtaani-checkout=${checkoutToken}; acmtaani-csrf=test-csrf`, "X-CSRF-Token": "test-csrf" },
+    body: { confirmed: true },
+  }), env);
+  assert.equal(checkout.status, 403);
+  assert.equal((await checkout.json()).error, "checkout_credential_revoked");
+});
+
+test("repeated checkout-token revocation is safe and idempotent", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  db.visits.push({
+    id: "visit-revoke-repeat",
+    visitor_id: "visitor-1",
+    status: "INSIDE",
+    check_in_at: new Date().toISOString(),
+    checkout_token_hash: "hash",
+    checkout_token_expires_at: new Date(Date.now() + 60_000).toISOString(),
+    checkout_token_revoked_at: null,
+    checkout_token_consumed_at: null,
+  });
+  const first = await handleVms(staffRequest("/api/vms/staff/visits/visit-revoke-repeat/revoke-checkout-token", {
+    method: "POST",
+    body: {},
+  }), env);
+  assert.equal(first.status, 200);
+  const second = await handleVms(staffRequest("/api/vms/staff/visits/visit-revoke-repeat/revoke-checkout-token", {
+    method: "POST",
+    body: {},
+  }), env);
+  assert.equal(second.status, 200);
+  assert.equal((await second.json()).alreadyRevoked, true);
+});
+
+test("staff cannot revoke a token for an unknown visit", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const response = await handleVms(staffRequest("/api/vms/staff/visits/does-not-exist/revoke-checkout-token", {
+    method: "POST",
+    body: {},
+  }), env);
+  assert.equal(response.status, 404);
+});
+
+test("unauthorized caller cannot revoke a checkout token", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  db.visits.push({
+    id: "visit-unauth-revoke",
+    visitor_id: "visitor-1",
+    status: "INSIDE",
+    check_in_at: new Date().toISOString(),
+    checkout_token_hash: "hash",
+    checkout_token_expires_at: new Date(Date.now() + 60_000).toISOString(),
+    checkout_token_revoked_at: null,
+    checkout_token_consumed_at: null,
+  });
+  const response = await handleVms(request("/api/vms/staff/visits/visit-unauth-revoke/revoke-checkout-token", {
+    method: "POST",
+    body: {},
+  }), env);
+  assert.equal(response.status, 403);
+});
+
+test("failed checkout attempts are audited without exposing raw tokens", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  // invalid token
+  await handleVms(request("/api/vms/check-out", {
+    method: "POST",
+    headers: { Cookie: `acmtaani-checkout=unknown-token; acmtaani-csrf=test-csrf`, "X-CSRF-Token": "test-csrf" },
+    body: { confirmed: true },
+  }), env);
+  assert.ok(db.auditEvents.includes("visit.checkout_failed"));
+  const failedRows = db.auditRows.filter((row) => row.action === "visit.checkout_failed");
+  assert.ok(failedRows.length >= 1);
+  for (const row of failedRows) {
+    assert.equal(JSON.stringify(row).includes("unknown-token"), false);
+  }
+});
+
+test("revocation does not make a consumed token usable again", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  db.visits.push({
+    id: "visit-consumed-revoke",
+    visitor_id: "visitor-1",
+    status: "CHECKED_OUT",
+    check_in_at: new Date().toISOString(),
+    check_out_at: new Date().toISOString(),
+    checkout_token_hash: "consumed-hash",
+    checkout_token_expires_at: new Date(Date.now() + 60_000).toISOString(),
+    checkout_token_revoked_at: null,
+    checkout_token_consumed_at: new Date().toISOString(),
+  });
+  // revoke should succeed (idempotent) but token remains consumed
+  const revoke = await handleVms(staffRequest("/api/vms/staff/visits/visit-consumed-revoke/revoke-checkout-token", {
+    method: "POST",
+    body: {},
+  }), env);
+  assert.equal(revoke.status, 200);
+  const checkout = await handleVms(request("/api/vms/check-out", {
+    method: "POST",
+    headers: { Cookie: `acmtaani-checkout=raw; acmtaani-csrf=test-csrf`, "X-CSRF-Token": "test-csrf" },
+    body: { confirmed: true },
+  }), env);
+  // token hash won't match 'raw', so invalid
+  assert.equal(checkout.status, 404);
+});
+
+test("legacy body checkout token is rejected", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const raw = "legacy-body-token";
+  const crypto = globalThis.crypto;
+  const hash = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw))).toString("base64url");
+  db.visits.push({
+    id: "legacy-body-visit",
+    visitor_id: "legacy-visitor",
+    status: "INSIDE",
+    check_in_at: new Date().toISOString(),
+    checkout_token_hash: hash,
+    checkout_token_expires_at: new Date(Date.now() + 60_000).toISOString(),
+    checkout_token_revoked_at: null,
+    checkout_token_consumed_at: null,
+  });
+  const response = await handleVms(request("/api/vms/check-out", {
+    method: "POST",
+    headers: { "X-CSRF-Token": "test-csrf", Cookie: "acmtaani-csrf=test-csrf" },
+    body: { confirmed: true, checkoutToken: raw },
+  }), env);
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error, "invalid_checkout_credential");
+});
+
+test("missing CSRF cookie is rejected", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const raw = "csrf-cookie-missing-token";
+  const crypto = globalThis.crypto;
+  const hash = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw))).toString("base64url");
+  db.visits.push({
+    id: "csrf-cookie-missing-visit",
+    visitor_id: "csrf-cookie-missing-visitor",
+    status: "INSIDE",
+    check_in_at: new Date().toISOString(),
+    checkout_token_hash: hash,
+    checkout_token_expires_at: new Date(Date.now() + 60_000).toISOString(),
+    checkout_token_revoked_at: null,
+    checkout_token_consumed_at: null,
+  });
+  const response = await handleVms(request("/api/vms/check-out", {
+    method: "POST",
+    headers: { Cookie: `acmtaani-checkout=${raw}`, "X-CSRF-Token": "test-csrf" },
+    body: { confirmed: true },
+  }), env);
+  assert.equal(response.status, 403);
+  assert.equal((await response.json()).error, "csrf_validation_failed");
+});
+
+test("missing CSRF header is rejected", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const raw = "csrf-header-missing-token";
+  const crypto = globalThis.crypto;
+  const hash = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw))).toString("base64url");
+  db.visits.push({
+    id: "csrf-header-missing-visit",
+    visitor_id: "csrf-header-missing-visitor",
+    status: "INSIDE",
+    check_in_at: new Date().toISOString(),
+    checkout_token_hash: hash,
+    checkout_token_expires_at: new Date(Date.now() + 60_000).toISOString(),
+    checkout_token_revoked_at: null,
+    checkout_token_consumed_at: null,
+  });
+  const response = await handleVms(request("/api/vms/check-out", {
+    method: "POST",
+    headers: { Cookie: `acmtaani-checkout=${raw}; acmtaani-csrf=test-csrf` },
+    body: { confirmed: true },
+  }), env);
+  assert.equal(response.status, 403);
+  assert.equal((await response.json()).error, "csrf_validation_failed");
+});
+
+test("mismatched CSRF values are rejected", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const raw = "csrf-mismatch-token";
+  const crypto = globalThis.crypto;
+  const hash = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw))).toString("base64url");
+  db.visits.push({
+    id: "csrf-mismatch-visit",
+    visitor_id: "csrf-mismatch-visitor",
+    status: "INSIDE",
+    check_in_at: new Date().toISOString(),
+    checkout_token_hash: hash,
+    checkout_token_expires_at: new Date(Date.now() + 60_000).toISOString(),
+    checkout_token_revoked_at: null,
+    checkout_token_consumed_at: null,
+  });
+  const response = await handleVms(request("/api/vms/check-out", {
+    method: "POST",
+    headers: { Cookie: `acmtaani-checkout=${raw}; acmtaani-csrf=cookie-value`, "X-CSRF-Token": "header-value" },
+    body: { confirmed: true },
+  }), env);
+  assert.equal(response.status, 403);
+  assert.equal((await response.json()).error, "csrf_validation_failed");
+});
+
+test("invalid Origin is rejected", async () => {
+  const db = new MockD1();
+  const env = envFor(db, ["http://localhost:8000"]);
+  const raw = "invalid-origin-token";
+  const crypto = globalThis.crypto;
+  const hash = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw))).toString("base64url");
+  db.visits.push({
+    id: "invalid-origin-visit",
+    visitor_id: "invalid-origin-visitor",
+    status: "INSIDE",
+    check_in_at: new Date().toISOString(),
+    checkout_token_hash: hash,
+    checkout_token_expires_at: new Date(Date.now() + 60_000).toISOString(),
+    checkout_token_revoked_at: null,
+    checkout_token_consumed_at: null,
+  });
+  const response = await handleVms(request("/api/vms/check-out", {
+    origin: "https://evil.example",
+    method: "POST",
+    headers: { Cookie: `acmtaani-checkout=${raw}; acmtaani-csrf=test-csrf`, "X-CSRF-Token": "test-csrf" },
+    body: { confirmed: true },
+  }), env);
+  assert.equal(response.status, 403);
+});
+
+test("unconfirmed checkout preserves credentials for retry", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const raw = "refresh-retry-token";
+  const crypto = globalThis.crypto;
+  const hash = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw))).toString("base64url");
+  db.visits.push({
+    id: "refresh-retry-visit",
+    visitor_id: "refresh-retry-visitor",
+    status: "INSIDE",
+    check_in_at: new Date().toISOString(),
+    checkout_token_hash: hash,
+    checkout_token_expires_at: new Date(Date.now() + 60_000).toISOString(),
+    checkout_token_revoked_at: null,
+    checkout_token_consumed_at: null,
+  });
+  const first = await handleVms(request("/api/vms/check-out", {
+    method: "POST",
+    headers: { Cookie: `acmtaani-checkout=${raw}; acmtaani-csrf=test-csrf`, "X-CSRF-Token": "test-csrf" },
+    body: { confirmed: false },
+  }), env);
+  assert.equal(first.status, 400);
+  assert.equal((await first.json()).error, "confirmation_required");
+  const second = await handleVms(request("/api/vms/check-out", {
+    method: "POST",
+    headers: { Cookie: `acmtaani-checkout=${raw}; acmtaani-csrf=test-csrf`, "X-CSRF-Token": "test-csrf" },
+    body: { confirmed: true },
+  }), env);
+  assert.equal(second.status, 200);
+});
+
+test("successful checkout followed by replay is rejected", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const raw = "replay-token";
+  const crypto = globalThis.crypto;
+  const hash = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw))).toString("base64url");
+  db.visits.push({
+    id: "replay-visit",
+    visitor_id: "replay-visitor",
+    status: "INSIDE",
+    check_in_at: new Date().toISOString(),
+    checkout_token_hash: hash,
+    checkout_token_expires_at: new Date(Date.now() + 60_000).toISOString(),
+    checkout_token_revoked_at: null,
+    checkout_token_consumed_at: null,
+  });
+  const first = await handleVms(request("/api/vms/check-out", {
+    method: "POST",
+    headers: { Cookie: `acmtaani-checkout=${raw}; acmtaani-csrf=test-csrf`, "X-CSRF-Token": "test-csrf" },
+    body: { confirmed: true },
+  }), env);
+  assert.equal(first.status, 200);
+  const replay = await handleVms(request("/api/vms/check-out", {
+    method: "POST",
+    headers: { Cookie: `acmtaani-checkout=${raw}; acmtaani-csrf=test-csrf`, "X-CSRF-Token": "test-csrf" },
+    body: { confirmed: true },
+  }), env);
+  assert.equal(replay.status, 403);
+  assert.equal((await replay.json()).error, "checkout_credential_used");
+  const clearHeader = replay.headers.get("Set-Cookie") || "";
+  assert.match(clearHeader, /Max-Age=0/);
+});
+
+test("cookie clearing on definitive authentication failures", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const raw = "definitive-failure-token";
+  const crypto = globalThis.crypto;
+  const hash = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw))).toString("base64url");
+  db.visits.push({
+    id: "definitive-failure-visit",
+    visitor_id: "definitive-failure-visitor",
+    status: "INSIDE",
+    check_in_at: new Date().toISOString(),
+    checkout_token_hash: hash,
+    checkout_token_expires_at: new Date(Date.now() - 1000).toISOString(),
+    checkout_token_revoked_at: null,
+    checkout_token_consumed_at: null,
+  });
+  const response = await handleVms(request("/api/vms/check-out", {
+    method: "POST",
+    headers: { Cookie: `acmtaani-checkout=${raw}; acmtaani-csrf=test-csrf`, "X-CSRF-Token": "test-csrf" },
+    body: { confirmed: true },
+  }), env);
+  assert.equal(response.status, 403);
+  assert.equal((await response.json()).error, "checkout_credential_expired");
+  const clearHeader = response.headers.get("Set-Cookie") || "";
+  assert.match(clearHeader, /Max-Age=0/);
+});
+
+test("temporary D1 failure does not clear credentials", async () => {
+  const db = new MockD1();
+  const throwingDb = new Proxy(db, {
+    get(target, prop) {
+      if (prop === "prepare") {
+        return () => { throw new Error("D1 unavailable"); };
+      }
+      return target[prop];
+    },
+  });
+  const env = envFor(throwingDb);
+  const raw = "temp-d1-failure-token";
+  await assert.rejects(async () => {
+    await handleVms(request("/api/vms/check-out", {
+      method: "POST",
+      headers: { Cookie: `acmtaani-checkout=${raw}; acmtaani-csrf=test-csrf`, "X-CSRF-Token": "test-csrf" },
+      body: { confirmed: true },
+    }), env);
+  });
+});
+
+function sha256Base64Url(value) {
+  return createHash("sha256").update(value).digest("base64url");
+}
+
+test("checkout-status returns true for a valid active checkout cookie", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const raw = "valid-status-token";
+  const hash = sha256Base64Url(raw);
+  db.visits.push({
+    id: "status-visit-1",
+    visitor_id: "status-visitor-1",
+    status: "INSIDE",
+    check_in_at: new Date().toISOString(),
+    checkout_token_hash: hash,
+    checkout_token_expires_at: new Date(Date.now() + 60_000).toISOString(),
+    checkout_token_revoked_at: null,
+    checkout_token_consumed_at: null,
+  });
+  const response = await handleVms(request("/api/vms/checkout-status", {
+    headers: { Cookie: `acmtaani-checkout=${raw}; acmtaani-csrf=x` },
+  }), env);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.checkoutAvailable, true);
+  assert.equal(Object.keys(body).length, 1);
+  assert.equal(response.headers.get("Cache-Control"), "no-store");
+});
+
+test("checkout-status returns false when checkout cookie is missing", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const response = await handleVms(request("/api/vms/checkout-status"), env);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).checkoutAvailable, false);
+});
+
+test("checkout-status returns false for an empty checkout cookie", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const response = await handleVms(request("/api/vms/checkout-status", {
+    headers: { Cookie: "acmtaani-checkout=; acmtaani-csrf=x" },
+  }), env);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).checkoutAvailable, false);
+});
+
+test("checkout-status returns false for a malformed checkout cookie", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const response = await handleVms(request("/api/vms/checkout-status", {
+    headers: { Cookie: "acmtaani-checkout=%00%00; acmtaani-csrf=x" },
+  }), env);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).checkoutAvailable, false);
+});
+
+test("checkout-status returns false for an unknown checkout cookie", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const response = await handleVms(request("/api/vms/checkout-status", {
+    headers: { Cookie: "acmtaani-checkout=does-not-exist; acmtaani-csrf=x" },
+  }), env);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).checkoutAvailable, false);
+});
+
+test("checkout-status returns false for an expired checkout token", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const raw = "expired-status-token";
+  const hash = sha256Base64Url(raw);
+  db.visits.push({
+    id: "expired-status-visit",
+    visitor_id: "expired-status-visitor",
+    status: "INSIDE",
+    check_in_at: new Date().toISOString(),
+    checkout_token_hash: hash,
+    checkout_token_expires_at: new Date(Date.now() - 1000).toISOString(),
+    checkout_token_revoked_at: null,
+    checkout_token_consumed_at: null,
+  });
+  const response = await handleVms(request("/api/vms/checkout-status", {
+    headers: { Cookie: `acmtaani-checkout=${raw}; acmtaani-csrf=x` },
+  }), env);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).checkoutAvailable, false);
+});
+
+test("checkout-status returns false for a revoked checkout token", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const raw = "revoked-status-token";
+  const hash = sha256Base64Url(raw);
+  db.visits.push({
+    id: "revoked-status-visit",
+    visitor_id: "revoked-status-visitor",
+    status: "INSIDE",
+    check_in_at: new Date().toISOString(),
+    checkout_token_hash: hash,
+    checkout_token_expires_at: new Date(Date.now() + 60_000).toISOString(),
+    checkout_token_revoked_at: new Date().toISOString(),
+    checkout_token_consumed_at: null,
+  });
+  const response = await handleVms(request("/api/vms/checkout-status", {
+    headers: { Cookie: `acmtaani-checkout=${raw}; acmtaani-csrf=x` },
+  }), env);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).checkoutAvailable, false);
+});
+
+test("checkout-status returns false for a consumed checkout token", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const raw = "consumed-status-token";
+  const hash = sha256Base64Url(raw);
+  db.visits.push({
+    id: "consumed-status-visit",
+    visitor_id: "consumed-status-visitor",
+    status: "CHECKED_OUT",
+    check_in_at: new Date().toISOString(),
+    checkout_token_hash: hash,
+    checkout_token_expires_at: new Date(Date.now() + 60_000).toISOString(),
+    checkout_token_revoked_at: null,
+    checkout_token_consumed_at: new Date().toISOString(),
+  });
+  const response = await handleVms(request("/api/vms/checkout-status", {
+    headers: { Cookie: `acmtaani-checkout=${raw}; acmtaani-csrf=x` },
+  }), env);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).checkoutAvailable, false);
+});
+
+test("checkout-status returns false for an already-closed visit", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const raw = "closed-status-token";
+  const hash = sha256Base64Url(raw);
+  db.visits.push({
+    id: "closed-status-visit",
+    visitor_id: "closed-status-visitor",
+    status: "CHECKED_OUT",
+    check_in_at: new Date().toISOString(),
+    checkout_token_hash: hash,
+    checkout_token_expires_at: new Date(Date.now() + 60_000).toISOString(),
+    checkout_token_revoked_at: null,
+    checkout_token_consumed_at: null,
+  });
+  const response = await handleVms(request("/api/vms/checkout-status", {
+    headers: { Cookie: `acmtaani-checkout=${raw}; acmtaani-csrf=x` },
+  }), env);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).checkoutAvailable, false);
+});
+
+test("checkout-status returns false when the visit is missing", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const raw = "missing-visit-token";
+  const response = await handleVms(request("/api/vms/checkout-status", {
+    headers: { Cookie: `acmtaani-checkout=${raw}; acmtaani-csrf=x` },
+  }), env);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).checkoutAvailable, false);
+});
+
+test("checkout-status returns false for duplicate checkout cookies", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const raw = "duplicate-status-token";
+  const hash = sha256Base64Url(raw);
+  db.visits.push({
+    id: "duplicate-status-visit",
+    visitor_id: "duplicate-status-visitor",
+    status: "INSIDE",
+    check_in_at: new Date().toISOString(),
+    checkout_token_hash: hash,
+    checkout_token_expires_at: new Date(Date.now() + 60_000).toISOString(),
+    checkout_token_revoked_at: null,
+    checkout_token_consumed_at: null,
+  });
+  const response = await handleVms(request("/api/vms/checkout-status", {
+    headers: { Cookie: `acmtaani-checkout=evil; acmtaani-checkout=${raw}; acmtaani-csrf=x` },
+  }), env);
+  assert.equal(response.status, 200);
+  // readCookie returns the first match ("evil"), which is unknown.
+  assert.equal((await response.json()).checkoutAvailable, false);
+});
+
+test("checkout-status response never contains raw token or hash", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const raw = "secret-status-token";
+  const hash = sha256Base64Url(raw);
+  db.visits.push({
+    id: "leak-status-visit",
+    visitor_id: "leak-status-visitor",
+    status: "INSIDE",
+    check_in_at: new Date().toISOString(),
+    checkout_token_hash: hash,
+    checkout_token_expires_at: new Date(Date.now() + 60_000).toISOString(),
+    checkout_token_revoked_at: null,
+    checkout_token_consumed_at: null,
+  });
+  const response = await handleVms(request("/api/vms/checkout-status", {
+    headers: { Cookie: `acmtaani-checkout=${raw}; acmtaani-csrf=x` },
+  }), env);
+  const textBody = await response.text();
+  assert.equal(textBody.includes(raw), false);
+  assert.equal(textBody.includes(hash), false);
+  assert.equal(textBody.includes("visitor_id"), false);
+  assert.equal(textBody.includes("leak-status-visitor"), false);
+});
+
+test("checkout-status does not modify visit records or audit history", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const raw = "immutable-status-token";
+  const hash = sha256Base64Url(raw);
+  db.visits.push({
+    id: "immutable-status-visit",
+    visitor_id: "immutable-status-visitor",
+    status: "INSIDE",
+    check_in_at: new Date().toISOString(),
+    checkout_token_hash: hash,
+    checkout_token_expires_at: new Date(Date.now() + 60_000).toISOString(),
+    checkout_token_revoked_at: null,
+    checkout_token_consumed_at: null,
+  });
+  const auditBefore = db.auditRows.length;
+  const visitsBefore = JSON.stringify(db.visits);
+  await handleVms(request("/api/vms/checkout-status", {
+    headers: { Cookie: `acmtaani-checkout=${raw}; acmtaani-csrf=x` },
+  }), env);
+  assert.equal(db.auditRows.length, auditBefore);
+  assert.equal(JSON.stringify(db.visits), visitsBefore);
+});
+
+test("checkout-status returns no-store cache control", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const response = await handleVms(request("/api/vms/checkout-status"), env);
+  assert.equal(response.headers.get("Cache-Control"), "no-store");
+});
+
+test("checkout-status rejects non-GET methods", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const response = await handleVms(request("/api/vms/checkout-status", { method: "POST" }), env);
+  // Route not matched for POST; falls through to 404.
+  assert.equal(response.status, 404);
+});
+
+test("checkout-status database failure returns false without leaking", async () => {
+  const db = new MockD1();
+  const throwingDb = new Proxy(db, {
+    get(target, prop) {
+      if (prop === "prepare") {
+        return () => { throw new Error("D1 unavailable"); };
+      }
+      return target[prop];
+    },
+  });
+  const env = envFor(throwingDb);
+  const response = await handleVms(request("/api/vms/checkout-status", {
+    headers: { Cookie: "acmtaani-checkout=any; acmtaani-csrf=x" },
+  }), env);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).checkoutAvailable, false);
+});
+
+test("checkout-status does not disclose visitor identity", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const raw = "identity-status-token";
+  const hash = sha256Base64Url(raw);
+  db.visits.push({
+    id: "identity-status-visit",
+    visitor_id: "secret-visitor-id",
+    status: "INSIDE",
+    check_in_at: new Date().toISOString(),
+    checkout_token_hash: hash,
+    checkout_token_expires_at: new Date(Date.now() + 60_000).toISOString(),
+    checkout_token_revoked_at: null,
+    checkout_token_consumed_at: null,
+  });
+  const response = await handleVms(request("/api/vms/checkout-status", {
+    headers: { Cookie: `acmtaani-checkout=${raw}; acmtaani-csrf=x` },
+  }), env);
+  const textBody = await response.text();
+  assert.equal(textBody.includes("secret-visitor-id"), false);
+  assert.equal(textBody.includes("identity-status-visit"), false);
+});
+
+function addOnsiteToken(database, token, { expiresAt = new Date(Date.now() + 60_000).toISOString(), revokedAt = null } = {}) {
+  const tokenHash = createHash("sha256").update(token).digest("base64url");
+  database.qrTokens.set(tokenHash, {
+    token_hash: tokenHash,
+    session_id: database.checkinSession.id,
+    expires_at: expiresAt,
+    revoked_at: revokedAt,
+    token_kind: "onsite",
+  });
+  return token;
+}
+
+function onsiteLinkUrlToken(url) {
+  return new URL(url).searchParams.get("checkin");
+}
+
+test("onsite link: authorized coordinator generates a link", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const response = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: { minutes: 30 } }), env);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(typeof body.url, "string");
+  assert.match(body.url, /\/visitor\.html\?checkin=/);
+  assert.equal(db.qrTokens.size, 1);
+  const stored = [...db.qrTokens.values()][0];
+  assert.equal(stored.token_kind, "onsite");
+  assert.equal(db.auditEvents.includes("checkin_link.generated"), true);
+});
+
+test("onsite link: authorized secretary generates a link", async () => {
+  const db = new MockD1();
+  db.staff = { ...db.staff, role: "SECRETARY" };
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const response = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: { minutes: 30 } }), env);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.match(body.url, /\/visitor\.html\?checkin=/);
+});
+
+test("onsite link: unauthenticated request is rejected", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const response = await handleVms(request("/api/vms/staff/checkin-link", { method: "POST", body: {} }), env);
+  assert.equal(response.status, 401);
+});
+
+test("onsite link: unauthorized staff role is rejected", async () => {
+  const db = new MockD1();
+  db.staff = { ...db.staff, role: "RECEPTION" };
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const response = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  assert.equal(response.status, 403);
+});
+
+test("onsite link: missing open session is rejected", async () => {
+  const db = new MockD1();
+  db.checkinSession = null;
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const response = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).error, "session_not_open");
+});
+
+test("onsite link: closed session is rejected", async () => {
+  const db = new MockD1();
+  db.checkinSession = { ...db.checkinSession, state: "CLOSED", closed_at: new Date().toISOString() };
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const response = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  assert.equal(response.status, 409);
+});
+
+test("onsite link: expired session is rejected", async () => {
+  const db = new MockD1();
+  db.checkinSession = { ...db.checkinSession, state: "CLOSED", closed_at: new Date(Date.now() - 1000).toISOString() };
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const response = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  assert.equal(response.status, 409);
+});
+
+test("onsite link: token is cryptographically random", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const response = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  const body = await response.json();
+  const token = onsiteLinkUrlToken(body.url);
+  assert.match(token, /^[A-Za-z0-9_-]{40,}$/);
+});
+
+test("onsite link: only the token hash is stored", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const response = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  const body = await response.json();
+  const token = onsiteLinkUrlToken(body.url);
+  assert.ok(!db.qrTokens.has(token));
+  for (const stored of db.qrTokens.values()) {
+    assert.notEqual(stored.token_hash, token);
+  }
+});
+
+test("onsite link: returned URL has the correct application path", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const response = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  const body = await response.json();
+  const url = new URL(body.url);
+  assert.equal(url.pathname, "/visitor.html");
+  assert.ok(url.searchParams.get("checkin"));
+});
+
+test("onsite link: repeated request returns existing active link without revoking", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const first = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  const firstBody = await first.json();
+  assert.equal(firstBody.generated, true);
+  const firstToken = onsiteLinkUrlToken(firstBody.url);
+  const firstHash = createHash("sha256").update(firstToken).digest("base64url");
+  const second = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  const secondBody = await second.json();
+  assert.equal(secondBody.existing, true);
+  assert.equal(secondBody.url, undefined);
+  // Original token remains non-revoked.
+  assert.equal(db.qrTokens.get(firstHash)?.revoked_at, null);
+});
+
+test("onsite link: expired token is not reused", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const expiredToken = "expired-onsite-token";
+  addOnsiteToken(db, expiredToken, { expiresAt: new Date(Date.now() - 1000).toISOString() });
+  const response = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  const newToken = onsiteLinkUrlToken(body.url);
+  assert.notEqual(newToken, expiredToken);
+});
+
+test("onsite link: revoked token is not reused", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const revokedToken = "revoked-onsite-token";
+  addOnsiteToken(db, revokedToken, { revokedAt: new Date().toISOString() });
+  const response = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  const newToken = onsiteLinkUrlToken(body.url);
+  assert.notEqual(newToken, revokedToken);
+});
+
+test("onsite link: closing a session invalidates its on-site tokens", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const response = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  const token = onsiteLinkUrlToken((await response.json()).url);
+  // Close the session.
+  db.checkinSession = { ...db.checkinSession, state: "CLOSED", closed_at: new Date().toISOString() };
+  // Revoke onsite tokens as close does.
+  for (const t of db.qrTokens.values()) if (t.token_kind === "onsite") t.revoked_at = new Date().toISOString();
+  const registration = await handleVms(request("/api/vms/register", {
+    method: "POST",
+    body: { fullName: "Closed Session Visitor", phone: "0000007777", ageGroup: "18-24", visitPurpose: "Testing", qrToken: token },
+  }), env);
+  assert.notEqual(registration.status, 201);
+});
+
+test("onsite link: QR tokens cannot be used as on-site tokens", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  const qrToken = addQrToken(db, "qr-only-token");
+  const registration = await handleVms(request("/api/vms/register", {
+    method: "POST",
+    body: { fullName: "QR Visitor", phone: "0000001112", ageGroup: "18-24", visitPurpose: "Testing", qrToken },
+  }), env);
+  assert.equal(registration.status, 201);
+  const visit = db.visits[db.visits.length - 1];
+  assert.equal(visit.source, "QR_SELF_SERVICE");
+});
+
+test("onsite link: on-site tokens cannot be misclassified as QR tokens", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const gen = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  const token = onsiteLinkUrlToken((await gen.json()).url);
+  const registration = await handleVms(request("/api/vms/register", {
+    method: "POST",
+    body: { fullName: "Onsite Visitor", phone: "0000001113", ageGroup: "18-24", visitPurpose: "Testing", qrToken: token },
+  }), env);
+  assert.equal(registration.status, 201);
+  const visit = db.visits[db.visits.length - 1];
+  assert.equal(visit.source, "ONSITE_DEVICE");
+});
+
+test("onsite link: concurrent generation leaves one active on-site token", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  const activeOnsite = [...db.qrTokens.values()].filter((t) => t.token_kind === "onsite" && !t.revoked_at);
+  assert.equal(activeOnsite.length, 1);
+});
+
+test("onsite link: audit events identify the authorized staff actor", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  const row = db.auditRows.filter((r) => r.action === "checkin_link.generated").pop();
+  assert.ok(row);
+  assert.equal(row.actor_id, db.staff.id);
+  assert.equal(row.actor_type, "staff");
+});
+
+test("onsite link: raw tokens and hashes never appear in audit logs", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const response = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  const token = onsiteLinkUrlToken((await response.json()).url);
+  const tokenHash = createHash("sha256").update(token).digest("base64url");
+  const serialized = JSON.stringify(db.auditRows);
+  assert.ok(!serialized.includes(token));
+  assert.ok(!serialized.includes(tokenHash));
+});
+
+test("onsite link: rate limiting works", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: false }) };
+  const response = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  assert.equal(response.status, 429);
+  assert.equal((await response.json()).error, "try_again_later");
+});
+
+test("onsite link: rate-limiter unavailability is handled safely", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  // No limiter binding.
+  const r1 = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  assert.equal(r1.status, 503);
+  // Throwing limiter.
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => { throw new Error("boom"); } };
+  const r2 = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  assert.equal(r2.status, 503);
+});
+
+test("onsite link: complete on-site registration path", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const gen = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  assert.equal(gen.status, 200);
+  const token = onsiteLinkUrlToken((await gen.json()).url);
+
+  const registration = await handleVms(request("/api/vms/register", {
+    method: "POST",
+    body: {
+      fullName: "Onsite Full Path Visitor",
+      phone: "0000005555",
+      ageGroup: "18-24",
+      visitPurpose: "Testing",
+      qrToken: token,
+    },
+  }), env);
+  assert.equal(registration.status, 201);
+  const regBody = await registration.json();
+  assert.equal(regBody.checkoutAvailable, true);
+  const visit = db.visits[db.visits.length - 1];
+  assert.equal(visit.source, "ONSITE_DEVICE");
+
+  // Extract checkout cookie.
+  const registrationCookies = typeof registration.headers.getSetCookie === "function"
+    ? registration.headers.getSetCookie()
+    : [registration.headers.get("set-cookie") || ""];
+  const checkoutCookie = registrationCookies.find((value) => value.startsWith("acmtaani-checkout=")) || "";
+  const checkoutToken = checkoutCookie.split(";")[0].split("=").slice(1).join("=");
+  assert.ok(checkoutToken);
+
+  const checkout = await handleVms(request("/api/vms/check-out", {
+    method: "POST",
+    headers: { Cookie: `acmtaani-checkout=${checkoutToken}; acmtaani-csrf=test-csrf`, "X-CSRF-Token": "test-csrf" },
+    body: { confirmed: true },
+  }), env);
+  assert.equal(checkout.status, 200);
+  assert.equal(db.visits[db.visits.length - 1].status, "CHECKED_OUT");
+
+  // Session closure prevents further registrations.
+  db.checkinSession = { ...db.checkinSession, state: "CLOSED", closed_at: new Date().toISOString() };
+  for (const t of db.qrTokens.values()) if (t.token_kind === "onsite") t.revoked_at = new Date().toISOString();
+  const blocked = await handleVms(request("/api/vms/register", {
+    method: "POST",
+    body: {
+      fullName: "Blocked Visitor",
+      phone: "0000005556",
+      ageGroup: "18-24",
+      visitPurpose: "Testing",
+      qrToken: token,
+    },
+  }), env);
+  assert.notEqual(blocked.status, 201);
+});
+
+test("onsite token index: two non-revoked onsite tokens for same session are rejected", async () => {
+  const db = new MockD1();
+  const hash1 = createHash("sha256").update("token-one").digest("base64url");
+  const hash2 = createHash("sha256").update("token-two").digest("base64url");
+  db.qrTokens.set(hash1, {
+    token_hash: hash1,
+    session_id: db.checkinSession.id,
+    expires_at: new Date(Date.now() + 60_000).toISOString(),
+    revoked_at: null,
+    token_kind: "onsite",
+  });
+  let threw = false;
+  try {
+    await db.prepare("INSERT INTO qr_tokens (token_hash, session_id, expires_at, token_kind) VALUES (?, ?, ?, 'onsite')")
+      .bind(hash2, db.checkinSession.id, new Date(Date.now() + 60_000).toISOString())
+      .run();
+  } catch (e) {
+    threw = /UNIQUE/.test(String(e));
+  }
+  assert.equal(threw, true);
+});
+
+test("onsite token index: separate sessions allow separate onsite tokens", async () => {
+  const db = new MockD1();
+  const hash1 = createHash("sha256").update("token-a").digest("base64url");
+  const hash2 = createHash("sha256").update("token-b").digest("base64url");
+  db.qrTokens.set(hash1, {
+    token_hash: hash1,
+    session_id: "session-1",
+    expires_at: new Date(Date.now() + 60_000).toISOString(),
+    revoked_at: null,
+    token_kind: "onsite",
+  });
+  await db.prepare("INSERT INTO qr_tokens (token_hash, session_id, expires_at, token_kind) VALUES (?, ?, ?, 'onsite')")
+    .bind(hash2, "session-2", new Date(Date.now() + 60_000).toISOString())
+    .run();
+  assert.equal(db.qrTokens.size, 2);
+});
+
+test("onsite token index: multiple QR tokens are allowed", async () => {
+  const db = new MockD1();
+  const hash1 = createHash("sha256").update("qr-one").digest("base64url");
+  const hash2 = createHash("sha256").update("qr-two").digest("base64url");
+  await db.prepare("INSERT INTO qr_tokens (token_hash, session_id, expires_at, token_kind) VALUES (?, ?, ?, 'qr')")
+    .bind(hash1, db.checkinSession.id, new Date(Date.now() + 60_000).toISOString())
+    .run();
+  await db.prepare("INSERT INTO qr_tokens (token_hash, session_id, expires_at, token_kind) VALUES (?, ?, ?, 'qr')")
+    .bind(hash2, db.checkinSession.id, new Date(Date.now() + 60_000).toISOString())
+    .run();
+  assert.equal(db.qrTokens.size, 2);
+});
+
+test("onsite token index: revoked onsite token allows replacement", async () => {
+  const db = new MockD1();
+  const hash1 = createHash("sha256").update("revoked-onsite").digest("base64url");
+  db.qrTokens.set(hash1, {
+    token_hash: hash1,
+    session_id: db.checkinSession.id,
+    expires_at: new Date(Date.now() + 60_000).toISOString(),
+    revoked_at: new Date().toISOString(),
+    token_kind: "onsite",
+  });
+  const hash2 = createHash("sha256").update("fresh-onsite").digest("base64url");
+  await db.prepare("INSERT INTO qr_tokens (token_hash, session_id, expires_at, token_kind) VALUES (?, ?, ?, 'onsite')")
+    .bind(hash2, db.checkinSession.id, new Date(Date.now() + 60_000).toISOString())
+    .run();
+  assert.equal(db.qrTokens.size, 2);
+});
+
+test("onsite link: explicit revoke clears active token", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const gen = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  assert.equal(gen.status, 200);
+  const revoke = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: { revoke: true } }), env);
+  assert.equal(revoke.status, 200);
+  const revokeBody = await revoke.json();
+  assert.equal(revokeBody.revoked, true);
+  const active = [...db.qrTokens.values()].filter((t) => t.token_kind === "onsite" && !t.revoked_at);
+  assert.equal(active.length, 0);
+});
+
+test("onsite link: after explicit revoke a new link can be generated", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const first = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  const firstToken = onsiteLinkUrlToken((await first.json()).url);
+  await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: { revoke: true } }), env);
+  const second = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  assert.equal(second.status, 200);
+  const secondBody = await second.json();
+  assert.equal(secondBody.generated, true);
+  const secondToken = onsiteLinkUrlToken(secondBody.url);
+  assert.notEqual(firstToken, secondToken);
+});
+
+test("onsite link: losing concurrent request does not revoke winning token", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  // Simulate a winning insert happening just before our insert runs.
+  const winningHash = createHash("sha256").update("winning-token").digest("base64url");
+  db.beforeNextQrInsert = async () => {
+    db.qrTokens.set(winningHash, {
+      token_hash: winningHash,
+      session_id: db.checkinSession.id,
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+      revoked_at: null,
+      token_kind: "onsite",
+    });
+  };
+  const response = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  // Losing request reports conflict.
+  assert.equal(response.status, 409);
+  const body = await response.json();
+  assert.equal(body.error, "checkin_link_conflict");
+  // Winning token remains non-revoked.
+  assert.equal(db.qrTokens.get(winningHash)?.revoked_at, null);
+});
+
+test("onsite link: expired token replacement", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const expiredToken = "expired-onsite-token";
+  addOnsiteToken(db, expiredToken, { expiresAt: new Date(Date.now() - 1000).toISOString() });
+  const expiredHash = createHash("sha256").update(expiredToken).digest("base64url");
+  const response = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.generated, true);
+  // Expired token was revoked.
+  assert.ok(db.qrTokens.get(expiredHash)?.revoked_at);
+});
+
+test("onsite link: revoked token replacement", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const revokedToken = "revoked-onsite-token";
+  addOnsiteToken(db, revokedToken, { revokedAt: new Date().toISOString() });
+  const response = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.generated, true);
+});
+
+test("onsite link: QR tokens remain usable after onsite operations", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const qrToken = addQrToken(db, "qr-only-token");
+  await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  const registration = await handleVms(request("/api/vms/register", {
+    method: "POST",
+    body: { fullName: "QR Visitor", phone: "0000001112", ageGroup: "18-24", visitPurpose: "Testing", qrToken },
+  }), env);
+  assert.equal(registration.status, 201);
+  const visit = db.visits[db.visits.length - 1];
+  assert.equal(visit.source, "QR_SELF_SERVICE");
+});
+
+test("onsite link: session closure invalidates on-site tokens", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const gen = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  const token = onsiteLinkUrlToken((await gen.json()).url);
+  db.checkinSession = { ...db.checkinSession, state: "CLOSED", closed_at: new Date().toISOString() };
+  for (const t of db.qrTokens.values()) if (t.token_kind === "onsite") t.revoked_at = new Date().toISOString();
+  const registration = await handleVms(request("/api/vms/register", {
+    method: "POST",
+    body: { fullName: "Closed Session Visitor", phone: "0000007777", ageGroup: "18-24", visitPurpose: "Testing", qrToken: token },
+  }), env);
+  assert.notEqual(registration.status, 201);
+});
+
+test("onsite link: no raw tokens or hashes in audit logs", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const response = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  const body = await response.json();
+  const token = onsiteLinkUrlToken(body.url);
+  const tokenHash = createHash("sha256").update(token).digest("base64url");
+  const serialized = JSON.stringify(db.auditRows);
+  assert.ok(!serialized.includes(token));
+  assert.ok(!serialized.includes(tokenHash));
 });

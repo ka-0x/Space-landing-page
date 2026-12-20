@@ -29,6 +29,9 @@ const STAFF_LOCKOUT_MS = 15 * 60 * 1000;
 const STAFF_IP_WINDOW_MS = 15 * 60 * 1000;
 const STAFF_IP_ATTEMPT_LIMIT = 30;
 const STAFF_IP_RETENTION_MS = 24 * 60 * 60 * 1000;
+const CHECKOUT_TOKEN_MS = 12 * 60 * 60 * 1000;
+const CHECKOUT_COOKIE_NAME = "acmtaani-checkout";
+const CSRF_COOKIE_NAME = "acmtaani-csrf";
 const PASSKEY_AUTH_WINDOW_MS = 15 * 60 * 1000;
 const PASSKEY_AUTH_IP_LIMIT = 30;
 const PASSKEY_AUTH_PHONE_LIMIT = 5;
@@ -40,7 +43,7 @@ const VISITOR_REGISTRATION_RETENTION_MS = 24 * 60 * 60 * 1000;
 const STAFF_CHECKOUT_REASON_MAX_LENGTH = 500;
 const KIOSK_PAIRING_MS = 10 * 60 * 1000;
 const KIOSK_COOKIE_NAME = "__Host-acmtaani-kiosk";
-const CORS_ALLOWED_HEADERS = "Content-Type, Authorization";
+const CORS_ALLOWED_HEADERS = "Content-Type, Authorization, X-CSRF-Token";
 const DEMO_SECRETARY_USERNAME = "demo-secretary";
 const DEMO_VISITORS = [
   {
@@ -163,7 +166,13 @@ function json(body, status = 200, origin = null, extraHeaders = {}) {
     headers.set("Access-Control-Allow-Headers", CORS_ALLOWED_HEADERS);
     headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   }
-  for (const [name, value] of Object.entries(extraHeaders)) headers.set(name, value);
+  for (const [name, value] of Object.entries(extraHeaders)) {
+    if (Array.isArray(value)) {
+      for (const v of value) headers.append(name, v);
+    } else {
+      headers.set(name, value);
+    }
+  }
   return new Response(JSON.stringify(body), { status, headers });
 }
 
@@ -1122,7 +1131,7 @@ async function validateQr(env, token) {
   if (!token) return null;
   const hash = base64url(await sha256(token));
   const result = await env.VMS_DB.prepare(
-    `SELECT q.*, s.state, s.capacity, s.full_message, s.paused_message, s.reopen_at
+    `SELECT q.*, q.token_kind, s.state, s.capacity, s.full_message, s.paused_message, s.reopen_at
      FROM qr_tokens q JOIN checkin_sessions s ON s.id=q.session_id
      WHERE q.token_hash=? AND q.revoked_at IS NULL
        AND q.expires_at>? AND s.closed_at IS NULL
@@ -1150,6 +1159,24 @@ function kioskSessionCookie(token) {
 
 function clearKioskSessionCookie() {
   return `${KIOSK_COOKIE_NAME}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict`;
+}
+
+function checkoutCookie(token) {
+  const maxAge = Math.floor(CHECKOUT_TOKEN_MS / 1000);
+  return `${CHECKOUT_COOKIE_NAME}=${token}; Path=/api/vms/check-out; Max-Age=${maxAge}; Secure; HttpOnly; SameSite=Strict`;
+}
+
+function clearCheckoutCookie() {
+  return `${CHECKOUT_COOKIE_NAME}=; Path=/api/vms/check-out; Max-Age=0; Secure; HttpOnly; SameSite=Strict`;
+}
+
+function csrfCookie(token) {
+  const maxAge = Math.floor(CHECKOUT_TOKEN_MS / 1000);
+  return `${CSRF_COOKIE_NAME}=${token}; Path=/; Max-Age=${maxAge}; Secure; SameSite=Strict`;
+}
+
+function clearCsrfCookie() {
+  return `${CSRF_COOKIE_NAME}=; Path=/; Max-Age=0; Secure; SameSite=Strict`;
 }
 
 async function validateKioskSession(env, request) {
@@ -1306,68 +1333,341 @@ async function registerVisitor(env, request, body, origin, options = {}) {
     return json({ error: "try_again_later" }, 429, origin);
   }
 
-  const existing = await env.VMS_DB.prepare(
+  // Verified duplicate check (authoritative).
+  const verifiedExisting = await env.VMS_DB.prepare(
     "SELECT id FROM visitors WHERE phone=? AND phone_verified_at IS NOT NULL",
   ).bind(phone).first();
-  if (existing) return json({ error: "visitor_already_registered" }, 409, origin);
+  if (verifiedExisting) {
+    if (mode === "staff_assisted_checkin") {
+      await audit(env, "staff", staff.id, "visitor.duplicate_verified_registration_rejected", "visitor", verifiedExisting.id, null, {
+        mode: "staff_assisted_checkin",
+        staffId: staff.id,
+        staffName: staff.name,
+      });
+    } else {
+      await audit(env, "visitor", verifiedExisting.id, "visitor.duplicate_verified_registration_rejected", "visitor", verifiedExisting.id, null, {
+        mode: "visitor_self_checkin",
+      });
+    }
+    return json({ error: "visitor_already_registered" }, 409, origin);
+  }
 
-  const visitorId = crypto.randomUUID();
+  // Reuse an existing unverified visitor if present; never overwrite stored details.
+  let unverifiedExisting = await env.VMS_DB.prepare(
+    "SELECT id, full_name, email, age_group, visit_purpose FROM visitors WHERE phone=? AND phone_verified_at IS NULL",
+  ).bind(phone).first();
+
+  // Staff-verification race: recheck verification status before reuse.
+  if (unverifiedExisting) {
+    const recheck = await env.VMS_DB.prepare(
+      "SELECT phone_verified_at FROM visitors WHERE id=?",
+    ).bind(unverifiedExisting.id).first();
+    if (recheck?.phone_verified_at) {
+      if (mode === "staff_assisted_checkin") {
+        await audit(env, "staff", staff.id, "visitor.duplicate_verified_registration_rejected", "visitor", unverifiedExisting.id, null, {
+          mode: "staff_assisted_checkin",
+          staffId: staff.id,
+          staffName: staff.name,
+        });
+      } else {
+        await audit(env, "visitor", unverifiedExisting.id, "visitor.duplicate_verified_registration_rejected", "visitor", unverifiedExisting.id, null, {
+          mode: "visitor_self_checkin",
+        });
+      }
+      return json({ error: "visitor_already_registered" }, 409, origin);
+    }
+  }
+
+  let visitorId = unverifiedExisting ? unverifiedExisting.id : crypto.randomUUID();
+  let isNewVisitor = !unverifiedExisting;
   const now = nowIso();
-  const qrToken = mode === "visitor_self_checkin" ? text(body.qrToken, 200) : "";
+
+  // Stored details used for responses (reused visitors return DB values).
+  let storedFullName = unverifiedExisting ? unverifiedExisting.full_name : fullName;
+  let storedEmail = unverifiedExisting ? unverifiedExisting.email : (email || null);
+  let storedAgeGroup = unverifiedExisting ? unverifiedExisting.age_group : ageGroup;
+  let storedPurpose = unverifiedExisting ? unverifiedExisting.visit_purpose : purpose;
+
+  let reusedAudited = false;
+
+  if (isNewVisitor) {
+    const qrToken = mode === "visitor_self_checkin" ? text(body.qrToken, 200) : "";
+    const qrTokenHash = qrToken ? base64url(await sha256(qrToken)) : "";
+    const qrSessionId = mode === "visitor_self_checkin" ? (qr?.session_id || session.id) : null;
+    const modeFlag = mode === "staff_assisted_checkin" ? "staff" : "visitor";
+    try {
+      const inserted = await env.VMS_DB.prepare(
+        `INSERT INTO visitors
+          (id, full_name, phone, email, age_group, visit_purpose, media_release, created_at, updated_at)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+         WHERE (? = 'staff' OR EXISTS (
+             SELECT 1 FROM qr_tokens q
+             JOIN checkin_sessions s ON s.id=q.session_id
+             WHERE q.token_hash=? AND q.session_id=? AND q.revoked_at IS NULL
+               AND q.expires_at>? AND s.state='OPEN' AND s.closed_at IS NULL
+           ))`,
+      ).bind(
+        visitorId,
+        fullName,
+        phone,
+        email || null,
+        ageGroup,
+        purpose,
+        mediaRelease ? 1 : 0,
+        now,
+        now,
+        modeFlag,
+        qrTokenHash,
+        qrSessionId,
+        now,
+      ).run();
+      if (inserted.meta?.changes !== 1) {
+        // May be a concurrency conflict: re-query and reuse if a record now exists.
+        const concurrent = await env.VMS_DB.prepare(
+          "SELECT id, full_name, email, age_group, visit_purpose FROM visitors WHERE phone=? AND phone_verified_at IS NULL",
+        ).bind(phone).first();
+        if (concurrent) {
+          const recheck = await env.VMS_DB.prepare(
+            "SELECT phone_verified_at FROM visitors WHERE id=?",
+          ).bind(concurrent.id).first();
+          if (recheck?.phone_verified_at) {
+            if (mode === "staff_assisted_checkin") {
+              await audit(env, "staff", staff.id, "visitor.duplicate_verified_registration_rejected", "visitor", concurrent.id, null, {
+                mode: "staff_assisted_checkin",
+                staffId: staff.id,
+                staffName: staff.name,
+              });
+            } else {
+              await audit(env, "visitor", concurrent.id, "visitor.duplicate_verified_registration_rejected", "visitor", concurrent.id, null, {
+                mode: "visitor_self_checkin",
+              });
+            }
+            return json({ error: "visitor_already_registered" }, 409, origin);
+          }
+          unverifiedExisting = concurrent;
+          visitorId = concurrent.id;
+          isNewVisitor = false;
+          storedFullName = concurrent.full_name;
+          storedEmail = concurrent.email;
+          storedAgeGroup = concurrent.age_group;
+          storedPurpose = concurrent.visit_purpose;
+          await audit(env, "visitor", visitorId, "visitor.duplicate_unverified_registration", "visitor", visitorId, null, {
+            mode: mode === "staff_assisted_checkin" ? "staff_assisted_checkin" : "visitor_self_checkin",
+          });
+          reusedAudited = true;
+        } else {
+          return json({ error: "checkin_unavailable" }, 409, origin);
+        }
+      }
+    } catch (error) {
+      if (String(error).includes("UNIQUE")) {
+        // Concurrent request created the record first: re-query and reuse.
+        const concurrent = await env.VMS_DB.prepare(
+          "SELECT id, full_name, email, age_group, visit_purpose FROM visitors WHERE phone=? AND phone_verified_at IS NULL",
+        ).bind(phone).first();
+        if (concurrent) {
+          const recheck = await env.VMS_DB.prepare(
+            "SELECT phone_verified_at FROM visitors WHERE id=?",
+          ).bind(concurrent.id).first();
+          if (recheck?.phone_verified_at) {
+            if (mode === "staff_assisted_checkin") {
+              await audit(env, "staff", staff.id, "visitor.duplicate_verified_registration_rejected", "visitor", concurrent.id, null, {
+                mode: "staff_assisted_checkin",
+                staffId: staff.id,
+                staffName: staff.name,
+              });
+            } else {
+              await audit(env, "visitor", concurrent.id, "visitor.duplicate_verified_registration_rejected", "visitor", concurrent.id, null, {
+                mode: "visitor_self_checkin",
+              });
+            }
+            return json({ error: "visitor_already_registered" }, 409, origin);
+          }
+          unverifiedExisting = concurrent;
+          visitorId = concurrent.id;
+          isNewVisitor = false;
+          storedFullName = concurrent.full_name;
+          storedEmail = concurrent.email;
+          storedAgeGroup = concurrent.age_group;
+          storedPurpose = concurrent.visit_purpose;
+          await audit(env, "visitor", visitorId, "visitor.duplicate_unverified_registration", "visitor", visitorId, null, {
+            mode: mode === "staff_assisted_checkin" ? "staff_assisted_checkin" : "visitor_self_checkin",
+          });
+          reusedAudited = true;
+        } else {
+          return json({ error: "registration_unavailable" }, 400, origin);
+        }
+      } else {
+        throw error;
+      }
+    }
+  }
+
+  // Audit semantics.
+  if (isNewVisitor) {
+    if (mode === "staff_assisted_checkin") {
+      await audit(env, "staff", staff.id, "visitor.registered", "visitor", visitorId, null, {
+        mode: "staff_assisted_checkin",
+        staffId: staff.id,
+        staffName: staff.name,
+      });
+    } else {
+      await audit(env, "visitor", visitorId, "visitor.registered", "visitor", visitorId, null, {
+        mode: "visitor_self_checkin",
+      });
+    }
+  } else if (!reusedAudited) {
+    await audit(env, "visitor", visitorId, "visitor.duplicate_unverified_registration", "visitor", visitorId, null, {
+      mode: mode === "staff_assisted_checkin" ? "staff_assisted_checkin" : "visitor_self_checkin",
+    });
+  }
+
+  const visitorResponse = {
+    id: visitorId,
+    fullName: storedFullName,
+    phone,
+    email: storedEmail,
+    ageGroup: storedAgeGroup,
+    purpose: storedPurpose,
+  };
+
+  if (mode === "staff_assisted_checkin") {
+    return json({
+      ok: true,
+      approvalRequired: true,
+      reused: !isNewVisitor,
+      visitor: visitorResponse,
+    }, 201, origin);
+  }
+
+  // Self-service check-in.
+  const active = await activeVisit(env, visitorId);
+  if (active) {
+    return json({
+      ok: true,
+      reused: !isNewVisitor,
+      visitor: visitorResponse,
+      checkedIn: { id: active.id, checkInAt: active.check_in_at, status: active.status },
+      alreadyInside: true,
+    }, 201, origin);
+  }
+
+  if (await occupancy(env) >= session.capacity) {
+    return json({
+      ok: true,
+      reused: !isNewVisitor,
+      visitor: visitorResponse,
+      checkedIn: null,
+      capacityMessage: session.full_message,
+    }, 201, origin);
+  }
+
+  const visitId = crypto.randomUUID();
+  const visitNow = nowIso();
+  const qrToken = text(body.qrToken, 200);
   const qrTokenHash = qrToken ? base64url(await sha256(qrToken)) : "";
-  const qrSessionId = mode === "visitor_self_checkin" ? (qr?.session_id || session.id) : null;
-  const modeFlag = mode === "staff_assisted_checkin" ? "staff" : "visitor";
+  const qrSessionId = qr?.session_id || session.id;
   try {
     const inserted = await env.VMS_DB.prepare(
-      `INSERT INTO visitors
-        (id, full_name, phone, email, age_group, visit_purpose, media_release, created_at, updated_at)
-       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
-       WHERE (? = 'staff' OR EXISTS (
-           SELECT 1 FROM qr_tokens q
-           JOIN checkin_sessions s ON s.id=q.session_id
-           WHERE q.token_hash=? AND q.session_id=? AND q.revoked_at IS NULL
-             AND q.expires_at>? AND s.state='OPEN' AND s.closed_at IS NULL
-         ))`,
+      `INSERT INTO visits
+        (id, visitor_id, check_in_at, status, source, session_id, idempotency_key, created_by)
+       SELECT ?, ?, ?, 'INSIDE', ?, ?, NULL, NULL
+       WHERE EXISTS (
+         SELECT 1 FROM qr_tokens q
+         JOIN checkin_sessions s ON s.id=q.session_id
+         WHERE q.token_hash=? AND q.session_id=? AND q.revoked_at IS NULL
+           AND q.expires_at>? AND s.state='OPEN' AND s.closed_at IS NULL
+       )`,
     ).bind(
+      visitId,
       visitorId,
-      fullName,
-      phone,
-      email || null,
-      ageGroup,
-      purpose,
-      mediaRelease ? 1 : 0,
-      now,
-      now,
-      modeFlag,
+      visitNow,
+      qr?.token_kind === "onsite" ? "ONSITE_DEVICE" : "QR_SELF_SERVICE",
+      session.id,
       qrTokenHash,
       qrSessionId,
-      now,
+      visitNow,
     ).run();
     if (inserted.meta?.changes !== 1) {
+      const duplicate = await activeVisit(env, visitorId);
+      if (duplicate) {
+        return json({
+          ok: true,
+          reused: !isNewVisitor,
+          visitor: visitorResponse,
+          checkedIn: { id: duplicate.id, checkInAt: duplicate.check_in_at, status: duplicate.status },
+          alreadyInside: true,
+        }, 201, origin);
+      }
       return json({ error: "checkin_unavailable" }, 409, origin);
     }
   } catch (error) {
     if (String(error).includes("UNIQUE")) {
-      return json({ error: "registration_unavailable" }, 400, origin);
+      const duplicate = await activeVisit(env, visitorId);
+      if (duplicate) {
+        return json({
+          ok: true,
+          reused: !isNewVisitor,
+          visitor: visitorResponse,
+          checkedIn: { id: duplicate.id, checkInAt: duplicate.check_in_at, status: duplicate.status },
+          alreadyInside: true,
+        }, 201, origin);
+      }
+      if (String(error).includes("capacity")) {
+        return json({
+          ok: true,
+          reused: !isNewVisitor,
+          visitor: visitorResponse,
+          checkedIn: null,
+          capacityMessage: session.full_message,
+        }, 201, origin);
+      }
+      return json({ error: "idempotency_key_conflict" }, 409, origin);
+    }
+    if (String(error).includes("capacity")) {
+      return json({
+        ok: true,
+        reused: !isNewVisitor,
+        visitor: visitorResponse,
+        checkedIn: null,
+        capacityMessage: session.full_message,
+      }, 201, origin);
     }
     throw error;
   }
-  if (mode === "staff_assisted_checkin") {
-    await audit(env, "staff", staff.id, "visitor.registered", "visitor", visitorId, null, {
-      mode: "staff_assisted_checkin",
-      staffId: staff.id,
-      staffName: staff.name,
-    });
-  } else {
-    await audit(env, "visitor", visitorId, "visitor.registered", "visitor", visitorId, null, {
-      mode: "visitor_self_checkin",
-    });
+
+  await audit(env, "visitor", visitorId, "visit.checked_in", "visit", visitId);
+
+  // Issue a short-lived, single-use checkout credential for this visit.
+  const checkoutToken = base64url(randomBytes(32));
+  const checkoutTokenHash = base64url(await sha256(checkoutToken));
+  const checkoutExpiresAt = new Date(Date.now() + CHECKOUT_TOKEN_MS).toISOString();
+  const stored = await env.VMS_DB.prepare(
+    "UPDATE visits SET checkout_token_hash=?, checkout_token_expires_at=? WHERE id=? AND checkout_token_hash IS NULL",
+  ).bind(checkoutTokenHash, checkoutExpiresAt, visitId).run();
+  const tokenStored = stored?.meta?.changes === 1;
+
+  const extraHeaders = {};
+  if (tokenStored) {
+    extraHeaders["Set-Cookie"] = checkoutCookie(checkoutToken);
   }
+  // CSRF double-submit token (readable by JS) for checkout.
+  const csrfToken = tokenStored ? base64url(randomBytes(16)) : "";
+  if (csrfToken) {
+    extraHeaders["Set-Cookie"] = Array.isArray(extraHeaders["Set-Cookie"])
+      ? [...extraHeaders["Set-Cookie"], csrfCookie(csrfToken)]
+      : [extraHeaders["Set-Cookie"], csrfCookie(csrfToken)].filter(Boolean);
+  }
+
   return json({
     ok: true,
-    approvalRequired: true,
-    visitor: { id: visitorId, fullName, phone, email: email || null, ageGroup, purpose },
-  }, 201, origin);
+    reused: !isNewVisitor,
+    visitor: visitorResponse,
+    checkedIn: { id: visitId, checkInAt: visitNow, status: "INSIDE" },
+    checkoutAvailable: tokenStored,
+    checkoutTokenExpiresAt: tokenStored ? checkoutExpiresAt : null,
+    csrfToken: csrfToken || null,
+  }, 201, origin, extraHeaders);
 }
 
 async function authenticatePin(env, request, body, origin, kioskId = null) {
@@ -1531,7 +1831,7 @@ async function performCheckIn(env, request, body, origin, manual = false, kioskI
         visitId,
         visitor.id,
         now,
-        "STAFF",
+        "STAFF_ASSISTED",
         session.id,
         idempotencyKey || null,
         staff?.id || null,
@@ -1612,7 +1912,184 @@ async function performCheckIn(env, request, body, origin, manual = false, kioskI
   }, 201, origin);
 }
 
+async function getCheckoutAvailability(env, request, origin) {
+  // Non-sensitive availability check for the HttpOnly checkout cookie.
+  // Never returns the token or its hash; only a minimal boolean status.
+  const cookieToken = readCookie(request, CHECKOUT_COOKIE_NAME);
+  const rawToken = text(cookieToken, 200);
+  if (!rawToken) return json({ checkoutAvailable: false }, 200, origin);
+  const tokenHash = base64url(await sha256(rawToken));
+  let visit = null;
+  try {
+    visit = await env.VMS_DB.prepare(
+      "SELECT status, checkout_token_expires_at, checkout_token_revoked_at, checkout_token_consumed_at FROM visits WHERE checkout_token_hash=?",
+    ).bind(tokenHash).first();
+  } catch {
+    return json({ checkoutAvailable: false }, 200, origin);
+  }
+  const now = nowIso();
+  const available = Boolean(
+    visit &&
+    visit.status === "INSIDE" &&
+    visit.checkout_token_expires_at &&
+    visit.checkout_token_expires_at > now &&
+    !visit.checkout_token_revoked_at &&
+    !visit.checkout_token_consumed_at,
+  );
+  return json({ checkoutAvailable: available }, 200, origin);
+}
+
+async function performVisitorCheckoutByToken(env, request, body, origin) {
+  // Cloudflare Workers Rate Limiting (binding CHECKOUT_RATE_LIMITER) when configured.
+  // Falls back to no limiting if the binding is absent (document required wrangler config).
+  if (env?.CHECKOUT_RATE_LIMITER && typeof env.CHECKOUT_RATE_LIMITER.limit === "function") {
+    const clientIp = text(request.headers.get("CF-Connecting-IP"), 64) || "unknown";
+    try {
+      const { success } = await env.CHECKOUT_RATE_LIMITER.limit({ key: `checkout:${clientIp}` });
+      if (!success) return json({ error: "too_many_requests" }, 429, origin);
+    } catch (error) {
+      // Rate-limiter failure must not block legitimate checkout; log and continue.
+      console.error("Checkout rate limiter failed", error);
+    }
+  }
+  if (body.confirmed !== true) return json({ error: "confirmation_required" }, 400, origin);
+  // CSRF: validate Origin and double-submit token. Both the cookie and the
+  // matching header must be present and equal; missing either is rejected.
+  const originHeader = request.headers.get("Origin");
+  if (!origin || !originHeader) {
+    return json({ error: "origin_not_allowed" }, 403, origin, { "Set-Cookie": [clearCheckoutCookie(), clearCsrfCookie()] });
+  }
+  const csrfCookieVal = readCookie(request, CSRF_COOKIE_NAME);
+  const csrfHeader = text(request.headers.get("X-CSRF-Token"), 200);
+  if (!csrfCookieVal || !csrfHeader || csrfCookieVal !== csrfHeader) {
+    return json({ error: "csrf_validation_failed" }, 403, origin, { "Set-Cookie": [clearCheckoutCookie(), clearCsrfCookie()] });
+  }
+  // Checkout authentication requires the HttpOnly cookie; legacy body token is rejected.
+  const cookieToken = readCookie(request, CHECKOUT_COOKIE_NAME);
+  const rawToken = text(cookieToken, 200);
+  if (!rawToken)     return json({ error: "invalid_checkout_credential" }, 400, origin, { "Set-Cookie": [clearCheckoutCookie(), clearCsrfCookie()] });
+  const tokenHash = base64url(await sha256(rawToken));
+  const visit = await env.VMS_DB.prepare(
+    "SELECT * FROM visits WHERE checkout_token_hash=?",
+  ).bind(tokenHash).first();
+  if (!visit) {
+    try {
+      await audit(env, "visitor", null, "visit.checkout_failed", "visit", null, null, {
+        reason: "invalid_token",
+      });
+    } catch (error) {}
+    return json({ error: "invalid_checkout_credential" }, 404, origin, { "Set-Cookie": [clearCheckoutCookie(), clearCsrfCookie()] });
+  }
+  if (visit.checkout_token_revoked_at) {
+    try {
+      await audit(env, "visitor", visit.visitor_id, "visit.checkout_failed", "visit", visit.id, null, {
+        reason: "revoked_token",
+      });
+    } catch (error) {}
+    return json({ error: "checkout_credential_revoked" }, 403, origin, { "Set-Cookie": [clearCheckoutCookie(), clearCsrfCookie()] });
+  }
+  if (visit.checkout_token_consumed_at) {
+    try {
+      await audit(env, "visitor", visit.visitor_id, "visit.checkout_failed", "visit", visit.id, null, {
+        reason: "consumed_token",
+      });
+    } catch (error) {}
+    return json({ error: "checkout_credential_used" }, 403, origin, { "Set-Cookie": [clearCheckoutCookie(), clearCsrfCookie()] });
+  }
+  const now = nowIso();
+  if (!visit.checkout_token_expires_at || visit.checkout_token_expires_at <= now) {
+    try {
+      await audit(env, "visitor", visit.visitor_id, "visit.checkout_failed", "visit", visit.id, null, {
+        reason: "expired_token",
+      });
+    } catch (error) {}
+    return json({ error: "checkout_credential_expired" }, 403, origin, { "Set-Cookie": [clearCheckoutCookie(), clearCsrfCookie()] });
+  }
+  if (visit.status !== "INSIDE") {
+    return json({ ok: true, alreadyCheckedOut: true }, 200, origin, { "Set-Cookie": [clearCheckoutCookie(), clearCsrfCookie()] });
+  }
+
+  const updated = await env.VMS_DB.prepare(
+    `UPDATE visits SET status='CHECKED_OUT', check_out_at=?, checkout_token_consumed_at=?
+     WHERE id=? AND status='INSIDE' AND checkout_token_hash=? AND checkout_token_consumed_at IS NULL
+       AND checkout_token_revoked_at IS NULL AND checkout_token_expires_at>?`,
+  ).bind(now, now, visit.id, tokenHash, now).run();
+  if (updated.meta?.changes !== 1) {
+    const fresh = await env.VMS_DB.prepare(
+      "SELECT status, check_out_at FROM visits WHERE id=?",
+    ).bind(visit.id).first();
+    if (fresh?.status === "CHECKED_OUT") {
+      return json({ ok: true, alreadyCheckedOut: true }, 200, origin, { "Set-Cookie": [clearCheckoutCookie(), clearCsrfCookie()] });
+    }
+    try {
+      await audit(env, "visitor", visit.visitor_id, "visit.checkout_failed", "visit", visit.id, null, {
+        reason: "concurrent_conflict",
+      });
+    } catch (error) {}
+    return json({ error: "checkout_failed" }, 409, origin, { "Set-Cookie": [clearCheckoutCookie(), clearCsrfCookie()] });
+  }
+  try {
+    await audit(env, "visitor", visit.visitor_id, "visit.checked_out", "visit", visit.id);
+  } catch (error) {}
+  return json({
+    ok: true,
+    visit: { id: visit.id, visitorId: visit.visitor_id, checkOutAt: now, status: "CHECKED_OUT" },
+  }, 200, origin, { "Set-Cookie": [clearCheckoutCookie(), clearCsrfCookie()] });
+}
+
+async function revokeVisitorCheckoutToken(env, request, visitId, origin) {
+  const staff = await getStaff(env, request);
+  if (!requireRole(staff, ["SECRETARY", "COORDINATOR"])) {
+    return json({ error: "forbidden" }, 403, origin);
+  }
+  const id = text(visitId, 100);
+  if (!id) return json({ error: "invalid_visit" }, 400, origin);
+
+  const visit = await env.VMS_DB.prepare(
+    "SELECT id, visitor_id, checkout_token_hash, checkout_token_revoked_at, checkout_token_consumed_at, checkout_token_expires_at FROM visits WHERE id=?",
+  ).bind(id).first();
+  if (!visit) return json({ error: "visit_not_found" }, 404, origin);
+  if (!visit.checkout_token_hash) {
+    return json({ error: "checkout_token_not_found" }, 404, origin);
+  }
+
+  const now = nowIso();
+  let revokedNow = false;
+  if (!visit.checkout_token_revoked_at) {
+    const updated = await env.VMS_DB.prepare(
+      "UPDATE visits SET checkout_token_revoked_at=? WHERE id=? AND checkout_token_hash IS NOT NULL AND checkout_token_revoked_at IS NULL",
+    ).bind(now, id).run();
+    revokedNow = updated?.meta?.changes === 1;
+  }
+
+  if (revokedNow) {
+    try {
+      await audit(env, "staff", staff.id, "visit.checkout_token_revoked", "visit", visit.id, null, {
+        staffId: staff.id,
+        staffName: staff.name,
+        visitorId: visit.visitor_id,
+      });
+    } catch (error) {
+      // Audit failure must not restore or expose the token.
+    }
+  }
+
+  return json({
+    ok: true,
+    visitId: visit.id,
+    revoked: true,
+    alreadyRevoked: !revokedNow,
+  }, 200, origin);
+}
+
 async function performCheckOut(env, request, body, origin, manual = false) {
+  if (!manual && typeof body.checkoutToken === "string" && body.checkoutToken.trim()) {
+    // Legacy request-body checkout tokens are no longer accepted.
+    return json({ error: "invalid_checkout_credential" }, 400, origin, { "Set-Cookie": [clearCheckoutCookie(), clearCsrfCookie()] });
+  }
+  if (!manual && readCookie(request, CHECKOUT_COOKIE_NAME)) {
+    return performVisitorCheckoutByToken(env, request, body, origin);
+  }
   if (body.confirmed !== true) return json({ error: "confirmation_required" }, 400, origin);
   let visitor;
   let staff = null;
@@ -1953,7 +2430,12 @@ async function staffVisitors(env, request, origin) {
               v.created_at, v.phone_verified_at AS registration_approved_at,
               v.phone_verified_by AS registration_approved_by,
               v.auth_setup_required,
-              (SELECT x.check_in_at FROM visits x WHERE x.visitor_id=v.id AND x.status='INSIDE' LIMIT 1) AS check_in_at
+              (SELECT x.check_in_at FROM visits x WHERE x.visitor_id=v.id AND x.status='INSIDE' LIMIT 1) AS check_in_at,
+              (SELECT x.id FROM visits x WHERE x.visitor_id=v.id AND x.status='INSIDE' LIMIT 1) AS active_visit_id,
+              (SELECT CASE WHEN x.checkout_token_hash IS NOT NULL THEN 1 ELSE 0 END FROM visits x WHERE x.visitor_id=v.id AND x.status='INSIDE' LIMIT 1) AS has_checkout_token,
+              (SELECT x.checkout_token_revoked_at FROM visits x WHERE x.visitor_id=v.id AND x.status='INSIDE' LIMIT 1) AS checkout_token_revoked_at,
+              (SELECT x.checkout_token_consumed_at FROM visits x WHERE x.visitor_id=v.id AND x.status='INSIDE' LIMIT 1) AS checkout_token_consumed_at,
+              (SELECT x.checkout_token_expires_at FROM visits x WHERE x.visitor_id=v.id AND x.status='INSIDE' LIMIT 1) AS checkout_token_expires_at
        FROM visitors v
        WHERE v.full_name LIKE ? OR v.phone LIKE ?
        ORDER BY v.full_name LIMIT 100`,
@@ -1964,7 +2446,12 @@ async function staffVisitors(env, request, origin) {
               v.created_at, v.phone_verified_at AS registration_approved_at,
               v.phone_verified_by AS registration_approved_by,
               v.auth_setup_required,
-              (SELECT x.check_in_at FROM visits x WHERE x.visitor_id=v.id AND x.status='INSIDE' LIMIT 1) AS check_in_at
+              (SELECT x.check_in_at FROM visits x WHERE x.visitor_id=v.id AND x.status='INSIDE' LIMIT 1) AS check_in_at,
+              (SELECT x.id FROM visits x WHERE x.visitor_id=v.id AND x.status='INSIDE' LIMIT 1) AS active_visit_id,
+              (SELECT CASE WHEN x.checkout_token_hash IS NOT NULL THEN 1 ELSE 0 END FROM visits x WHERE x.visitor_id=v.id AND x.status='INSIDE' LIMIT 1) AS has_checkout_token,
+              (SELECT x.checkout_token_revoked_at FROM visits x WHERE x.visitor_id=v.id AND x.status='INSIDE' LIMIT 1) AS checkout_token_revoked_at,
+              (SELECT x.checkout_token_consumed_at FROM visits x WHERE x.visitor_id=v.id AND x.status='INSIDE' LIMIT 1) AS checkout_token_consumed_at,
+              (SELECT x.checkout_token_expires_at FROM visits x WHERE x.visitor_id=v.id AND x.status='INSIDE' LIMIT 1) AS checkout_token_expires_at
        FROM visitors v ORDER BY v.created_at DESC LIMIT 100`,
     );
   }
@@ -2995,11 +3482,92 @@ async function rotateQr(env, request, origin) {
       "UPDATE qr_tokens SET revoked_at=? WHERE session_id=? AND revoked_at IS NULL",
     ).bind(nowIso(), session.id),
     env.VMS_DB.prepare(
-      "INSERT INTO qr_tokens (token_hash, session_id, expires_at) VALUES (?, ?, ?)",
+      "INSERT INTO qr_tokens (token_hash, session_id, expires_at, token_kind) VALUES (?, ?, ?, 'qr')",
     ).bind(base64url(await sha256(token)), session.id, addMinutes(lifetimeMinutes)),
   ]);
   await audit(env, "staff", staff.id, "qr.generated", "checkin_session", session.id);
   return json({ ok: true, token, expiresAt: addMinutes(lifetimeMinutes) }, 200, origin);
+}
+
+async function staffCheckinLink(env, request, body, origin) {
+  const staff = await getStaff(env, request);
+  if (!staff) return json({ error: "unauthorized" }, 401, origin);
+  if (!requireRole(staff, ["SECRETARY", "COORDINATOR"])) {
+    return json({ error: "forbidden" }, 403, origin);
+  }
+  const session = await getCurrentSession(env);
+  if (!session || session.closed_at || session.state !== "OPEN") {
+    return json({ error: "session_not_open" }, 409, origin);
+  }
+  if (!env.CHECKOUT_RATE_LIMITER || typeof env.CHECKOUT_RATE_LIMITER.limit !== "function") {
+    return json({ error: "rate_limiter_unavailable" }, 503, origin);
+  }
+  try {
+    const result = await env.CHECKOUT_RATE_LIMITER.limit({ key: `checkin-link:${staff.id}` });
+    if (!result || result.success === false) {
+      return json({ error: "try_again_later" }, 429, origin);
+    }
+  } catch {
+    return json({ error: "rate_limiter_unavailable" }, 503, origin);
+  }
+  const now = nowIso();
+  const lifetimeMinutes = Math.min(720, Math.max(5, Number(body.minutes || 60)));
+
+  // Explicit, deliberate revocation/rotation requested by staff. This is the
+  // only path that revokes an active on-site token on demand.
+  if (body && body.revoke === true) {
+    await env.VMS_DB.prepare(
+      "UPDATE qr_tokens SET revoked_at=? WHERE session_id=? AND token_kind='onsite' AND revoked_at IS NULL",
+    ).bind(now, session.id).run().catch(() => {});
+    await audit(env, "staff", staff.id, "checkin_link.revoked", "checkin_session", session.id);
+    return json({ ok: true, revoked: true }, 200, origin);
+  }
+
+  // Revoke expired on-site tokens first. Expired tokens are never returned, and
+  // removing them cannot invalidate a usable link.
+  await env.VMS_DB.prepare(
+    "UPDATE qr_tokens SET revoked_at=? WHERE session_id=? AND token_kind='onsite' AND revoked_at IS NULL AND expires_at<=?",
+  ).bind(now, session.id, now).run().catch(() => {});
+
+  // If an active, unexpired, non-revoked on-site token already exists, do not
+  // revoke it and do not issue a duplicate. The server cannot reconstruct the
+  // original raw token, so only metadata is returned.
+  const existing = await env.VMS_DB.prepare(
+    "SELECT expires_at FROM qr_tokens WHERE session_id=? AND token_kind='onsite' AND revoked_at IS NULL AND expires_at>? LIMIT 1",
+  ).bind(session.id, now).first().catch(() => null);
+  if (existing) {
+    return json({ ok: true, existing: true, expiresAt: existing.expires_at }, 200, origin);
+  }
+
+  // Generate a new token and attempt to insert it. The partial unique index
+  // guards against a concurrent insert. On conflict, do NOT revoke the winning
+  // token; report a safe conflict instead.
+  const token = base64url(randomBytes(32));
+  const tokenHash = base64url(await sha256(token));
+  const expiresAt = addMinutes(lifetimeMinutes);
+  try {
+    await env.VMS_DB.prepare(
+      "INSERT INTO qr_tokens (token_hash, session_id, expires_at, token_kind) VALUES (?, ?, ?, 'onsite')",
+    ).bind(tokenHash, session.id, expiresAt).run();
+  } catch (error) {
+    const message = String(error || "");
+    if (!/UNIQUE|constraint/i.test(message)) {
+      return json({ error: "checkin_link_failed" }, 500, origin);
+    }
+    // Losing race: re-query the winning active token without revoking it.
+    const winner = await env.VMS_DB.prepare(
+      "SELECT expires_at FROM qr_tokens WHERE session_id=? AND token_kind='onsite' AND revoked_at IS NULL AND expires_at>? LIMIT 1",
+    ).bind(session.id, now).first().catch(() => null);
+    return json(
+      { error: "checkin_link_conflict", expiresAt: winner ? winner.expires_at : null },
+      409,
+      origin,
+    );
+  }
+  await audit(env, "staff", staff.id, "checkin_link.generated", "checkin_session", session.id);
+  const url = new URL("/visitor.html", request.url);
+  url.searchParams.set("checkin", token);
+  return json({ ok: true, generated: true, url: url.href, expiresAt }, 200, origin);
 }
 
 async function updateSettings(env, request, body, origin) {
@@ -4505,6 +5073,9 @@ export async function handleVms(request, env) {
   if (request.method === "POST" && url.pathname === "/api/vms/check-in") {
     return performCheckIn(env, request, await readJson(request) || {}, origin, false, kioskId);
   }
+  if (request.method === "GET" && url.pathname === "/api/vms/checkout-status") {
+    return getCheckoutAvailability(env, request, origin);
+  }
   if (request.method === "POST" && url.pathname === "/api/vms/check-out") {
     return performCheckOut(env, request, await readJson(request) || {}, origin);
   }
@@ -4656,11 +5227,20 @@ export async function handleVms(request, env) {
   if (request.method === "POST" && url.pathname === "/api/vms/staff/manual-check-out") {
     return performCheckOut(env, request, await readJson(request) || {}, origin, true);
   }
+  const revokeCheckoutTokenRoute = url.pathname.match(
+    /^\/api\/vms\/staff\/visits\/([A-Za-z0-9-]{1,100})\/revoke-checkout-token$/,
+  );
+  if (request.method === "POST" && revokeCheckoutTokenRoute) {
+    return revokeVisitorCheckoutToken(env, request, revokeCheckoutTokenRoute[1], origin);
+  }
   if (request.method === "POST" && url.pathname === "/api/vms/staff/pin-recovery") {
     return pinRecoveryUnavailable(env, request, origin);
   }
   if (request.method === "POST" && url.pathname === "/api/vms/staff/qr/rotate") {
     return rotateQr(env, request, origin);
+  }
+  if (request.method === "POST" && url.pathname === "/api/vms/staff/checkin-link") {
+    return staffCheckinLink(env, request, await readJson(request) || {}, origin);
   }
   if (request.method === "POST" && url.pathname === "/api/vms/staff/session/open") {
     return staffSessionAction(env, request, await readJson(request) || {}, "open", origin);

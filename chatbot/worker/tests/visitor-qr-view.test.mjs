@@ -20,7 +20,7 @@ test("visitor.js shows the QR instruction screen only without a QR token", async
 
 test("empty QR parameter is treated as missing", async () => {
   const source = await fs.readFile(new URL("../visitor.js", import.meta.url), "utf8");
-  assert.match(source, /const qrToken = new URLSearchParams\(location\.search\)\.get\("qr"\) \|\| ""/);
+  assert.match(source, /const qrToken = new URLSearchParams\(location\.search\)\.get\("qr"\) \|\| new URLSearchParams\(location\.search\)\.get\("checkin"\) \|\| ""/);
   assert.match(source, /return Boolean\(qrToken\)/);
 });
 

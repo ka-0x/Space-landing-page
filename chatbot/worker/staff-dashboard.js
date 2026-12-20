@@ -871,6 +871,9 @@ async function login() {
   }
 }
 
+const demoBanner = document.getElementById("vms-demo-banner");
+if (demoBanner) demoBanner.hidden = !window.AMERICAN_SPACES_DEMO_MODE;
+
 function escapeHtml(value) {
   const element = document.createElement("div");
   element.textContent = value == null ? "" : String(value);
@@ -909,6 +912,13 @@ async function refresh() {
 async function searchVisitors() {
   const query = document.getElementById("visitor-search").value;
   const data = await api(`/api/vms/staff/visitors?q=${encodeURIComponent(query)}`);
+  function checkoutTokenStatus(visitor) {
+    if (!visitor.has_checkout_token) return "None";
+    if (visitor.checkout_token_revoked_at) return "Revoked";
+    if (visitor.checkout_token_consumed_at) return "Consumed";
+    if (!visitor.checkout_token_expires_at || new Date(visitor.checkout_token_expires_at) <= new Date()) return "Expired";
+    return "Active";
+  }
   document.getElementById("visitor-table").innerHTML = data.visitors.map((visitor) => `
     <tr>
       <td>${escapeHtml(visitor.full_name)}</td>
@@ -919,10 +929,12 @@ async function searchVisitors() {
           ? "Approved · PIN setup required"
           : "Approved"}</td>
       <td>${visitor.check_in_at ? "INSIDE" : "OUT"}</td>
+      <td>${escapeHtml(checkoutTokenStatus(visitor))}</td>
       <td>
         ${visitor.registration_approved_at
           ? `<button type="button" data-checkin="${escapeHtml(visitor.id)}">Check in</button>
              ${visitor.check_in_at ? `<button type="button" data-checkout="${escapeHtml(visitor.id)}">Check out</button>` : ""}
+             ${visitor.active_visit_id && visitor.has_checkout_token && !visitor.checkout_token_revoked_at && !visitor.checkout_token_consumed_at && visitor.checkout_token_expires_at && new Date(visitor.checkout_token_expires_at) > new Date() ? `<button type="button" data-revoke-checkout="${escapeHtml(visitor.active_visit_id)}">Revoke checkout token</button>` : ""}
              ${visitor.auth_setup_required ? `<button type="button" data-pin-setup="${escapeHtml(visitor.id)}">Issue setup code</button>` : ""}`
           : `<button type="button" data-registration-approval="${escapeHtml(visitor.id)}">Approve in person</button>`}
       </td>
@@ -1329,6 +1341,25 @@ document.getElementById("rotate-qr").addEventListener("click", async () => {
   toast("A 15-minute QR session was created.");
 });
 
+document.getElementById("open-onsite-checkin").addEventListener("click", async () => {
+  try {
+    const result = await api("/api/vms/staff/checkin-link", { minutes: 60 });
+    const target = document.getElementById("onsite-result");
+    if (result.existing) {
+      target.textContent = "An on-site link is already active.";
+      toast("An on-site link is already active.");
+      return;
+    }
+    if (result.url) {
+      target.textContent = result.url;
+      window.open(result.url, "_blank", "noopener");
+      toast("On-site check-in link opened.");
+    }
+  } catch (error) {
+    toast(error.error === "forbidden" ? "Only staff can open on-site check-in." : "On-site check-in could not be opened.");
+  }
+});
+
 document.getElementById("provision-kiosk").addEventListener("click", async () => {
   try {
     const name = document.getElementById("kiosk-name").value;
@@ -1380,6 +1411,7 @@ document.getElementById("visitor-search").addEventListener("keydown", (event) =>
 document.addEventListener("click", async (event) => {
   const checkIn = event.target.closest("[data-checkin]");
   const checkOut = event.target.closest("[data-checkout]");
+  const revokeCheckout = event.target.closest("[data-revoke-checkout]");
   const revokeKiosk = event.target.closest("[data-revoke-kiosk]");
   const approveRegistration = event.target.closest("[data-registration-approval]");
   const setupPin = event.target.closest("[data-pin-setup]");
@@ -1439,6 +1471,20 @@ document.addEventListener("click", async (event) => {
         reason,
       });
       toast("Visitor checked out.");
+    }
+    if (revokeCheckout) {
+      if (revokeCheckout.disabled) return;
+      if (!window.confirm("Revoke this visitor's checkout token? The visitor will no longer be able to self-check-out.")) return;
+      revokeCheckout.disabled = true;
+      try {
+        await api(`/api/vms/staff/visits/${encodeURIComponent(revokeCheckout.dataset.revokeCheckout)}/revoke-checkout-token`, {});
+        toast("Checkout token revoked.");
+      } catch (error) {
+        revokeCheckout.disabled = false;
+        toast(error.error === "forbidden" ? "You are not authorized to revoke checkout tokens." : "Checkout token could not be revoked.");
+        return;
+      }
+      await searchVisitors();
     }
     if (revokeKiosk) {
       await api("/api/vms/staff/kiosk/revoke", {

@@ -124,3 +124,12 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   .vms-brand { position: sticky; top: 0; z-index: 2; }
   .vms-card { max-height: calc(100vh - 92px); border-radius: 18px; }
 }
+
+.vms-demo-banner {
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: #fff2cc;
+  color: #684d00;
+  font-weight: 700;
+  text-align: center;
+}
