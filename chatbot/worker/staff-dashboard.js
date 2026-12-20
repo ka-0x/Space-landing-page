@@ -554,9 +554,9 @@ async function restoreStaffSession() {
   if (!stored) return;
   staffToken = stored.token;
   try {
+    await refresh();
     showStaffSession(stored.staff);
     resetStaffInactivity();
-    await refresh();
     await loadStaffRequests();
     await loadMyAttendance();
     if (stored.staff.role === "COORDINATOR") {
@@ -569,7 +569,11 @@ async function restoreStaffSession() {
     clearStoredStaffSession();
     document.getElementById("staff-dashboard").hidden = true;
     document.getElementById("staff-login").hidden = false;
+    document.getElementById("staff-password").value = "";
+    document.getElementById("coordinator-kiosk-controls").hidden = true;
     document.getElementById("staff-registration").hidden = true;
+    clearStaffDirectory();
+    clearKioskPairingCode();
   }
 }
 
