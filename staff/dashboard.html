@@ -4,6 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Staff Dashboard | American Corner Mtaani</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="../vms.css">
   <link rel="stylesheet" href="dashboard.css">
 </head>
@@ -12,29 +14,40 @@
     <p id="vms-demo-banner" class="vms-demo-banner" hidden>
       DEMO — synthetic data only · local database
     </p>
-    <section class="staff-login vms-card" id="staff-login">
+    <section class="staff-login vms-card" id="staff-login" aria-labelledby="staff-login-title">
+      <header class="staff-login-brand vms-brand" aria-label="American Corner Mtaani">
+        <span class="vms-logo" aria-hidden="true"></span>
+        <div>
+          <strong>American Corner Mtaani</strong>
+          <small>Visitor Management System</small>
+        </div>
+      </header>
       <p class="vms-eyebrow">AUTHORISED STAFF</p>
-      <h1>Sign in to the dashboard</h1>
-      <label>Username<input id="staff-username" autocomplete="username"></label>
-      <label>Password<input id="staff-password" type="password" autocomplete="current-password"></label>
+      <h1 id="staff-login-title">Welcome Back</h1>
+      <p class="vms-help">Sign in to access your staff workspace.</p>
+      <label>Username
+        <input id="staff-username" autocomplete="username" required>
+      </label>
+      <label>Password
+        <input id="staff-password" type="password" autocomplete="current-password" required>
+      </label>
       <button type="button" class="password-toggle" id="staff-password-toggle" aria-pressed="false">Show password</button>
       <button type="button" class="vms-primary" id="staff-login-button">SIGN IN</button>
       <p class="staff-warning" id="staff-login-error" role="alert" hidden></p>
+      <p class="staff-login-security" role="note">Security notice: This portal is restricted to authorised staff. Sessions expire after 30 minutes of inactivity.</p>
+      <p class="staff-login-return"><a href="../index.html">Return to the public website</a></p>
     </section>
 
     <section class="staff-dashboard" id="staff-dashboard" hidden>
-      <header class="staff-header">
-        <div>
-          <p class="vms-eyebrow">VISITOR MANAGEMENT</p>
-          <h1>Staff Dashboard</h1>
+      <aside class="staff-sidebar" aria-label="Dashboard navigation">
+        <div class="staff-sidebar-brand">
+          <span class="vms-logo" aria-hidden="true"></span>
+          <div>
+            <strong>American Corner Mtaani</strong>
+            <small>Visitor Management</small>
+          </div>
         </div>
-        <div class="staff-user">
-          <span id="staff-name"></span>
-          <button type="button" class="vms-text" id="staff-logout">Sign out</button>
-        </div>
-      </header>
-
-      <nav class="staff-nav" id="staff-nav" aria-label="Dashboard sections" hidden>
+        <nav class="staff-nav" id="staff-nav" aria-label="Dashboard sections" hidden>
         <a href="#metrics">Overview</a>
         <a href="#staff-management" data-coordinator hidden>Staff</a>
         <a href="#attendance-panel">Attendance</a>
@@ -47,6 +60,18 @@
         <a href="#inside-now">Inside now</a>
         <a href="#recent-activity">Activity</a>
       </nav>
+      </aside>
+      <div class="staff-main">
+      <header class="staff-header">
+        <div>
+          <p class="vms-eyebrow">VISITOR MANAGEMENT</p>
+          <h1>Staff Dashboard</h1>
+        </div>
+        <div class="staff-user">
+          <span id="staff-name"></span>
+          <button type="button" class="vms-text" id="staff-logout">Sign out</button>
+        </div>
+      </header>
 
       <section class="staff-metrics" id="metrics" aria-label="Occupancy summary">
         <article><small>Inside now</small><strong id="occupancy">0</strong></article>
@@ -417,6 +442,7 @@
         </section>
       </div>
       <div class="staff-toast" id="staff-toast" role="status" aria-live="polite" hidden></div>
+      </div>
     </section>
   </main>
 

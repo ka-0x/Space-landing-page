@@ -5,3 +5,7 @@ node_modules/
 .local-certs/
 .staging-secrets/
 .env.staging.local
+
+# Local development artifacts
+.wrangler/
+chatbot/worker/test-results/
