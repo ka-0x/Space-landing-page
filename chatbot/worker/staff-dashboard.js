@@ -62,6 +62,7 @@ function showStaffSession(staff) {
   document.getElementById("staff-name").textContent = `${staff.name} · ${staff.role}`;
   document.getElementById("staff-login").hidden = true;
   document.getElementById("staff-dashboard").hidden = false;
+  document.getElementById("staff-nav").hidden = false;
   const canManageKiosks = staff.role === "COORDINATOR";
   const canManageStaff = staff.role === "COORDINATOR";
   const canRegisterVisitors = staff.role === "SECRETARY" || staff.role === "COORDINATOR";
@@ -71,6 +72,9 @@ function showStaffSession(staff) {
   document.getElementById("coordinator-attendance").hidden = !canManageKiosks;
   document.querySelectorAll(".coordinator-only").forEach((panel) => {
     panel.hidden = !canManageKiosks;
+  });
+  document.querySelectorAll("#staff-nav a[data-coordinator]").forEach((link) => {
+    link.hidden = !canManageKiosks;
   });
   document.getElementById("staff-registration").hidden = !canRegisterVisitors;
 }
@@ -164,13 +168,16 @@ async function loadStaffDirectory(append = false) {
     const table = document.getElementById("staff-directory-table");
     for (const account of result.accounts) {
       const row = document.createElement("tr");
-      for (const value of [account.name, account.username, account.role]) {
+      const directoryLabels = ["Name", "Username", "Role"];
+      [account.name, account.username, account.role].forEach((value, index) => {
         const cell = document.createElement("td");
+        cell.dataset.label = directoryLabels[index];
         cell.textContent = value == null ? "" : String(value);
         row.append(cell);
-      }
+      });
 
       const statusCell = document.createElement("td");
+      statusCell.dataset.label = "Status";
       const badge = document.createElement("span");
       badge.className = account.active
         ? "staff-account-status staff-account-status--active"
@@ -180,14 +187,17 @@ async function loadStaffDirectory(append = false) {
       row.append(statusCell);
 
       const createdCell = document.createElement("td");
+      createdCell.dataset.label = "Created";
       createdCell.textContent = formatAccountDate(account.created_at);
       row.append(createdCell);
 
       const updatedCell = document.createElement("td");
+      updatedCell.dataset.label = "Updated";
       updatedCell.textContent = formatAccountDate(account.updated_at);
       row.append(updatedCell);
 
       const actionCell = document.createElement("td");
+      actionCell.dataset.label = "Action";
       const activityAction = document.createElement("button");
       activityAction.type = "button";
       activityAction.className = "staff-account-action";
@@ -369,19 +379,22 @@ async function loadStaffRequests(append = false) {
     const table = document.getElementById("staff-request-table");
     for (const item of result.requests) {
       const row = document.createElement("tr");
-      for (const value of [
+      const requestLabels = ["Visitor", "Subject", "Type", "Status", "Priority", "Updated"];
+      [
         item.visitor_name,
         item.subject,
         requestTypeLabel(item.request_type),
         requestStatusLabel(item.status),
         item.priority === "HIGH" ? "High" : "Normal",
         formatAccountDate(item.updated_at),
-      ]) {
+      ].forEach((value, index) => {
         const cell = document.createElement("td");
+        cell.dataset.label = requestLabels[index];
         cell.textContent = value == null ? "" : String(value);
         row.append(cell);
-      }
+      });
       const actionCell = document.createElement("td");
+      actionCell.dataset.label = "Action";
       const openButton = document.createElement("button");
       openButton.type = "button";
       openButton.dataset.requestOpen = item.id;
@@ -467,7 +480,9 @@ async function openStaffRequest(requestId) {
       item.assigned_to_name
         ? `${item.assigned_to_name} (${item.assigned_to_username})`
         : "Unassigned";
-    document.getElementById("request-detail-subject").textContent = item.subject || "";
+    const subjectEl = document.getElementById("request-detail-subject");
+    subjectEl.textContent = item.subject || "";
+    subjectEl.hidden = !item.subject;
     document.getElementById("request-detail-description").textContent = item.details || "";
     document.getElementById("request-detail-status-select").value = item.status;
     const assigneesLoaded = await loadRequestAssignees(item.assigned_to || "");
@@ -894,18 +909,18 @@ async function refresh() {
 
   document.getElementById("active-table").innerHTML = data.activeVisitors.map((visitor) => `
     <tr>
-      <td>${escapeHtml(visitor.full_name)}</td>
-      <td>${escapeHtml(visitor.phone)}</td>
-      <td>${escapeHtml(visitor.check_in_at)}</td>
-      <td><button type="button" data-checkout="${escapeHtml(visitor.id)}">Check out</button></td>
+      <td data-label="Name">${escapeHtml(visitor.full_name)}</td>
+      <td data-label="Phone">${escapeHtml(visitor.phone)}</td>
+      <td data-label="Check-in">${escapeHtml(visitor.check_in_at)}</td>
+      <td data-label="Action"><button type="button" data-checkout="${escapeHtml(visitor.id)}">Check out</button></td>
     </tr>`).join("");
 
   document.getElementById("activity-table").innerHTML = data.recentCheckIns.map((visit) => `
     <tr>
-      <td>${escapeHtml(visit.full_name)}</td>
-      <td>${escapeHtml(visit.status)}</td>
-      <td>${escapeHtml(visit.check_in_at)}</td>
-      <td>${escapeHtml(visit.check_out_at || "—")}</td>
+      <td data-label="Name">${escapeHtml(visit.full_name)}</td>
+      <td data-label="Status">${escapeHtml(visit.status)}</td>
+      <td data-label="Check-in">${escapeHtml(visit.check_in_at)}</td>
+      <td data-label="Check-out">${escapeHtml(visit.check_out_at || "—")}</td>
     </tr>`).join("");
 }
 
@@ -921,16 +936,16 @@ async function searchVisitors() {
   }
   document.getElementById("visitor-table").innerHTML = data.visitors.map((visitor) => `
     <tr>
-      <td>${escapeHtml(visitor.full_name)}</td>
-      <td>${escapeHtml(visitor.phone)}</td>
-      <td>${!visitor.registration_approved_at
+      <td data-label="Name">${escapeHtml(visitor.full_name)}</td>
+      <td data-label="Phone">${escapeHtml(visitor.phone)}</td>
+      <td data-label="Approval">${!visitor.registration_approved_at
         ? "Pending staff approval"
         : visitor.auth_setup_required
           ? "Approved · PIN setup required"
           : "Approved"}</td>
-      <td>${visitor.check_in_at ? "INSIDE" : "OUT"}</td>
-      <td>${escapeHtml(checkoutTokenStatus(visitor))}</td>
-      <td>
+      <td data-label="Status">${visitor.check_in_at ? "INSIDE" : "OUT"}</td>
+      <td data-label="Checkout token">${escapeHtml(checkoutTokenStatus(visitor))}</td>
+      <td data-label="Action">
         ${visitor.registration_approved_at
           ? `<button type="button" data-checkin="${escapeHtml(visitor.id)}">Check in</button>
              ${visitor.check_in_at ? `<button type="button" data-checkout="${escapeHtml(visitor.id)}">Check out</button>` : ""}
@@ -1041,6 +1056,15 @@ document.getElementById("programme-form").addEventListener("submit", async (even
 });
 document.getElementById("staff-password").addEventListener("keydown", (event) => {
   if (event.key === "Enter") login();
+});
+
+document.getElementById("staff-password-toggle")?.addEventListener("click", () => {
+  const input = document.getElementById("staff-password");
+  const button = document.getElementById("staff-password-toggle");
+  const show = input.type === "password";
+  input.type = show ? "text" : "password";
+  button.textContent = show ? "Hide password" : "Show password";
+  button.setAttribute("aria-pressed", String(show));
 });
 
 document.getElementById("staff-logout").addEventListener("click", async () => {
@@ -1341,23 +1365,109 @@ document.getElementById("rotate-qr").addEventListener("click", async () => {
   toast("A 15-minute QR session was created.");
 });
 
-document.getElementById("open-onsite-checkin").addEventListener("click", async () => {
+let onsiteActiveVersion = null;
+let onsiteRequestInFlight = false;
+
+async function openOnsiteCheckinLink(replace = false, popup = null) {
+  if (onsiteRequestInFlight) return;
+  onsiteRequestInFlight = true;
+  const target = document.getElementById("onsite-result");
+  target.textContent = replace ? "Replacing on-site link…" : "Opening on-site check-in…";
   try {
-    const result = await api("/api/vms/staff/checkin-link", { minutes: 60 });
-    const target = document.getElementById("onsite-result");
+    const result = await api("/api/vms/staff/checkin-link", replace
+      ? { replace: true, minutes: 60, version: onsiteActiveVersion }
+      : { minutes: 60 });
+    target.replaceChildren();
     if (result.existing) {
-      target.textContent = "An on-site link is already active.";
+      onsiteActiveVersion = result.version || onsiteActiveVersion;
+      const message = document.createElement("p");
+      message.textContent =
+        "An on-site check-in link is already active. Reuse the previously shared URL. Generate a replacement only if that URL is lost.";
+      target.append(message);
+      if (result.expiresAt) {
+        const expiry = document.createElement("p");
+        expiry.textContent = `Active until ${new Date(result.expiresAt).toLocaleString()}.`;
+        target.append(expiry);
+      }
+      const replaceButton = document.createElement("button");
+      replaceButton.type = "button";
+      replaceButton.className = "vms-secondary";
+      replaceButton.textContent = "Replace active link";
+      replaceButton.addEventListener("click", () => {
+        const nextPopup = window.open("about:blank", "_blank");
+        void openOnsiteCheckinLink(true, nextPopup);
+      });
+      target.append(replaceButton);
+      if (popup && !popup.closed) popup.close();
       toast("An on-site link is already active.");
       return;
     }
     if (result.url) {
-      target.textContent = result.url;
-      window.open(result.url, "_blank", "noopener");
+      onsiteActiveVersion = result.version || onsiteActiveVersion;
+      const link = document.createElement("p");
+      link.textContent = result.url;
+      const expiry = document.createElement("p");
+      expiry.textContent = result.expiresAt
+        ? `Expires ${new Date(result.expiresAt).toLocaleString()}.`
+        : "";
+      const copyButton = document.createElement("button");
+      copyButton.type = "button";
+      copyButton.className = "vms-secondary";
+      copyButton.textContent = "Copy link";
+      copyButton.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(result.url);
+          toast("On-site check-in link copied.");
+        } catch {
+          toast("Copy failed. Select and copy the link manually.");
+        }
+      });
+      target.append(link, expiry, copyButton);
+      if (popup && !popup.closed) {
+        popup.location.href = result.url;
+      } else {
+        window.open(result.url, "_blank", "noopener");
+      }
+      try { await navigator.clipboard.writeText(result.url); } catch {}
       toast("On-site check-in link opened.");
     }
   } catch (error) {
-    toast(error.error === "forbidden" ? "Only staff can open on-site check-in." : "On-site check-in could not be opened.");
+    if (popup && !popup.closed) popup.close();
+    target.replaceChildren();
+    const message = document.createElement("p");
+    if (error && error.error === "checkin_link_conflict") {
+      if (error.version) onsiteActiveVersion = error.version;
+      message.textContent = "Another on-site check-in link was created at the same time. Try again.";
+      target.append(message);
+      if (error.expiresAt) {
+        const expiry = document.createElement("p");
+        expiry.textContent = `Active until ${new Date(error.expiresAt).toLocaleString()}.`;
+        target.append(expiry);
+      }
+      const retryButton = document.createElement("button");
+      retryButton.type = "button";
+      retryButton.className = "vms-secondary";
+      retryButton.textContent = "Retry replacement";
+      retryButton.addEventListener("click", () => {
+        const nextPopup = window.open("about:blank", "_blank");
+        void openOnsiteCheckinLink(true, nextPopup);
+      });
+      target.append(retryButton);
+    } else {
+      message.textContent = "On-site check-in could not be opened.";
+      target.append(message);
+    }
+    toast(error && error.error === "forbidden"
+      ? "Only staff can open on-site check-in."
+      : "On-site check-in could not be opened.");
+  } finally {
+    onsiteRequestInFlight = false;
   }
+}
+
+document.getElementById("open-onsite-checkin").addEventListener("click", () => {
+  const popup = window.open("about:blank", "_blank");
+  void openOnsiteCheckinLink(false, popup);
 });
 
 document.getElementById("provision-kiosk").addEventListener("click", async () => {

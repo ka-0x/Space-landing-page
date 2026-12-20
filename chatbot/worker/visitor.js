@@ -280,16 +280,6 @@ document.getElementById("visitor-events-list").addEventListener("click", async (
   }
 });
 
-async function updateKioskPairingStatus() {
-  const panel = document.getElementById("kiosk-pairing-panel");
-  try {
-    const result = await api("/api/vms/kiosk/status");
-    panel.hidden = result.paired;
-  } catch {
-    panel.hidden = false;
-  }
-}
-
 async function refreshCheckoutAvailability() {
   try {
     const result = await api("/api/vms/checkout-status");
@@ -300,33 +290,76 @@ async function refreshCheckoutAvailability() {
 }
 
 if (!hasQrToken()) show("qr-guide");
-updateKioskPairingStatus();
 void refreshCheckoutAvailability();
 resetInactivity();
 void restoreVisitorSession();
 
-document.getElementById("kiosk-pair-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const input = document.getElementById("kiosk-pairing-code");
-  try {
-    await api("/api/vms/kiosk/pair", { pairingCode: input.value });
-    input.value = "";
-    document.getElementById("kiosk-pairing-panel").hidden = true;
-    toast("This iPad has been paired.");
-  } catch {
-    input.value = "";
-    toast("The pairing code is invalid or expired. Ask a Coordinator for a new code.");
+function setRegisterFieldError(name, message) {
+  const form = document.getElementById("register-form");
+  const input = form ? form.querySelector(`[name="${name}"]`) : null;
+  const error = document.getElementById(`register-${name}-error`);
+  if (error) {
+    error.textContent = message || "";
+    error.hidden = !message;
   }
-});
+  if (input) {
+    if (message) input.setAttribute("aria-invalid", "true");
+    else input.removeAttribute("aria-invalid");
+  }
+}
+
+function clearRegisterValidation() {
+  for (const name of ["fullName", "phone", "email", "ageGroup", "visitPurpose"]) {
+    setRegisterFieldError(name, "");
+  }
+}
+
+function validateRegisterForm(data) {
+  let valid = true;
+  clearRegisterValidation();
+  if (!String(data.fullName || "").trim()) {
+    setRegisterFieldError("fullName", "Full name is required.");
+    valid = false;
+  }
+  if (!String(data.phone || "").trim()) {
+    setRegisterFieldError("phone", "Phone number is required.");
+    valid = false;
+  }
+  if (data.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(data.email).trim())) {
+    setRegisterFieldError("email", "Enter a valid email address or leave it blank.");
+    valid = false;
+  }
+  if (!data.ageGroup) {
+    setRegisterFieldError("ageGroup", "Choose an age group.");
+    valid = false;
+  }
+  if (!data.visitPurpose) {
+    setRegisterFieldError("visitPurpose", "Choose a visit purpose.");
+    valid = false;
+  }
+  return valid;
+}
+
+for (const name of ["fullName", "phone", "email", "ageGroup", "visitPurpose"]) {
+  const field = document.querySelector(`#register-form [name="${name}"]`);
+  field?.addEventListener("input", () => setRegisterFieldError(name, ""));
+  field?.addEventListener("change", () => setRegisterFieldError(name, ""));
+}
 
 document.getElementById("register-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
+  const data = Object.fromEntries(new FormData(form).entries());
+  if (!validateRegisterForm(data)) {
+    toast("Please correct the highlighted fields.");
+    const firstInvalid = form.querySelector("[aria-invalid='true']");
+    firstInvalid?.focus();
+    return;
+  }
   if (!form.reportValidity()) {
     toast("Please complete all required fields and check your entries.");
     return;
   }
-  const data = Object.fromEntries(new FormData(form).entries());
   try {
     const result = await api("/api/vms/register", {
       fullName: data.fullName,

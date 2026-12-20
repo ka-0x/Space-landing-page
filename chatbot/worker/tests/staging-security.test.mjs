@@ -42,7 +42,7 @@ class MockStatement {
 
   async first() {
     const { sql, values, database } = this;
-    if (sql.startsWith("SELECT expires_at FROM qr_tokens")) {
+    if (sql.includes("FROM qr_tokens") && sql.includes("expires_at") && sql.includes("revoked_at IS NULL") && sql.includes("session_id=?")) {
       const sessionId = values[0];
       const now = values[1];
       const match = [...database.qrTokens.values()].find((token) =>
@@ -51,7 +51,7 @@ class MockStatement {
         !token.revoked_at &&
         token.expires_at > now,
       );
-      return match ? { expires_at: match.expires_at } : null;
+      return match ? { expires_at: match.expires_at, token_hash: match.token_hash } : null;
     }
     if (sql.startsWith("SELECT attempts FROM visitor_registration_throttles")) {
       const throttle = database.visitorRegistrationThrottles.get(`${values[0]}:${values[1]}`);
@@ -388,6 +388,11 @@ class MockStatement {
       const beforeInsert = database.beforeNextQrInsert;
       database.beforeNextQrInsert = null;
       await beforeInsert();
+    }
+    if (sql.startsWith("UPDATE qr_tokens") && database.beforeNextQrUpdate) {
+      const beforeUpdate = database.beforeNextQrUpdate;
+      database.beforeNextQrUpdate = null;
+      await beforeUpdate();
     }
     if (sql.startsWith("DELETE FROM visitor_registration_throttles")) {
       const [cutoff] = values;
@@ -1297,7 +1302,14 @@ class MockStatement {
     if (sql.startsWith("UPDATE qr_tokens SET revoked_at=?")) {
       const revokedAt = values[0];
       const sessionId = values[1];
-      const expiredCutoff = values.length >= 3 ? values[2] : null;
+      const hasTokenHash = /token_hash\s*=\s*\?/.test(sql);
+      const tokenHashFilter = hasTokenHash ? values[2] : null;
+      const hasExpiredCutoff = /expires_at\s*<=/.test(sql);
+      const expiredCutoff = hasExpiredCutoff
+        ? hasTokenHash
+          ? values[3]
+          : values[2]
+        : null;
       const kindFilter = sql.includes("token_kind='onsite'")
         ? "onsite"
         : sql.includes("token_kind='qr'")
@@ -1309,17 +1321,30 @@ class MockStatement {
           token.session_id === sessionId &&
           !token.revoked_at &&
           (kindFilter === null || token.token_kind === kindFilter) &&
-          (expiredCutoff === null || !sql.includes("expires_at<=") || token.expires_at <= expiredCutoff)
+          (tokenHashFilter === null || token.token_hash === tokenHashFilter) &&
+          (expiredCutoff === null || token.expires_at <= expiredCutoff)
         ) {
           token.revoked_at = revokedAt;
           changes += 1;
         }
       }
+      database.lastChanges = changes;
       return { meta: { changes } };
     }
     if (sql.startsWith("INSERT INTO qr_tokens")) {
       const [tokenHash, sessionId, expiresAt] = values;
-      const tokenKind = values.length >= 4 ? values[3] : (sql.includes("'onsite'") ? "onsite" : (sql.includes("'qr'") ? "qr" : "qr"));
+      const conditional = /changes\(\)\s*=\s*1/.test(sql) && /changes\(\)\s*=\s*0/.test(sql);
+      const tokenKind = conditional
+        ? "onsite"
+        : values.length >= 4 ? values[3] : (sql.includes("'onsite'") ? "onsite" : (sql.includes("'qr'") ? "qr" : "qr"));
+      // Conditional insert (optimistic concurrency): mirror SQLite exactly.
+      // - changes()=1: insert the new token.
+      // - changes()=0: the UNION ALL NULL branch violates NOT NULL, so the
+      //   statement throws and the whole batch rolls back.
+      if (conditional && database.lastChanges !== 1) {
+        database.lastChanges = 0;
+        throw new Error("NOT NULL constraint failed: qr_tokens.token_hash");
+      }
       // Enforce partial unique index: at most one active onsite token per session.
       if (tokenKind === "onsite") {
         for (const existing of database.qrTokens.values()) {
@@ -1335,6 +1360,7 @@ class MockStatement {
         revoked_at: null,
         token_kind: tokenKind,
       });
+      database.lastChanges = 1;
       return { meta: { changes: 1 } };
     }
     if (sql.startsWith("UPDATE kiosk_sessions SET last_activity_at")) {
@@ -1465,6 +1491,25 @@ class MockStatement {
   }
 }
 
+function cloneMockDatabase(value) {
+  if (value === null || typeof value !== "object") return value;
+  if (value instanceof Map) {
+    return new Map([...value].map(([key, item]) => [cloneMockDatabase(key), cloneMockDatabase(item)]));
+  }
+  if (value instanceof Set) {
+    return new Set([...value].map((item) => cloneMockDatabase(item)));
+  }
+  if (Array.isArray(value)) return value.map((item) => cloneMockDatabase(item));
+  if (value instanceof Date) return new Date(value.getTime());
+  const result = {};
+  for (const key of Object.keys(value)) {
+    const item = value[key];
+    if (typeof item === "function") continue;
+    result[key] = cloneMockDatabase(item);
+  }
+  return result;
+}
+
 class MockD1 {
   constructor() {
     const now = new Date().toISOString();
@@ -1526,9 +1571,19 @@ class MockD1 {
     const beforeNextBatch = this.beforeNextBatch;
     this.beforeNextBatch = null;
     if (beforeNextBatch) await beforeNextBatch();
+    // D1 runs batch statements in one SQLite transaction: if any statement
+    // fails, all prior changes in the batch roll back. Mirror that here so
+    // tests can verify atomic replacement behaviour. Hooks are functions and
+    // are intentionally not cloned or restored.
+    const snapshot = cloneMockDatabase(this);
     const results = [];
-    for (const statement of statements) results.push(await statement.run());
-    return results;
+    try {
+      for (const statement of statements) results.push(await statement.run());
+      return results;
+    } catch (error) {
+      for (const key of Object.keys(snapshot)) this[key] = snapshot[key];
+      throw error;
+    }
   }
 }
 
@@ -3399,7 +3454,7 @@ test("staff bootstrap requires explicit staging confirmation and never emits a W
 test("visitor client uses cookie credentials and contains no reusable kiosk secret", async () => {
   const clientSource = await fs.readFile(new URL("../visitor.js", import.meta.url), "utf8");
   assert.match(clientSource, /credentials:\s*"include"/);
-  assert.match(clientSource, /\/api\/vms\/kiosk\/pair/);
+  assert.doesNotMatch(clientSource, /\/api\/vms\/kiosk\/pair/);
   assert.doesNotMatch(clientSource, /AMERICAN_SPACES_KIOSK_SECRET|X-Kiosk-Token|kioskToken/);
 });
 
@@ -6192,6 +6247,39 @@ test("onsite link: explicit revoke clears active token", async () => {
   assert.equal(active.length, 0);
 });
 
+test("onsite link: failed revoke returns error and writes no audit", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const gen = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  assert.equal(gen.status, 200);
+  db.beforeNextQrUpdate = async () => {
+    throw new Error("db boom");
+  };
+  const revoke = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: { revoke: true } }), env);
+  assert.equal(revoke.status, 500);
+  const body = await revoke.json();
+  assert.equal(body.error, "checkin_link_failed");
+  assert.equal(db.auditEvents.filter((e) => e === "checkin_link.revoked").length, 0);
+  // token remains active (not revoked)
+  const active = [...db.qrTokens.values()].filter((t) => t.token_kind === "onsite" && !t.revoked_at);
+  assert.equal(active.length, 1);
+});
+
+test("onsite link: successful revoke writes exactly one audit event", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  const revoke = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: { revoke: true } }), env);
+  assert.equal(revoke.status, 200);
+  const body = await revoke.json();
+  assert.equal(body.revoked, true);
+  assert.equal(db.auditEvents.filter((e) => e === "checkin_link.revoked").length, 1);
+  const active = [...db.qrTokens.values()].filter((t) => t.token_kind === "onsite" && !t.revoked_at);
+  assert.equal(active.length, 0);
+});
+
 test("onsite link: after explicit revoke a new link can be generated", async () => {
   const db = new MockD1();
   const env = envFor(db);
@@ -6299,4 +6387,176 @@ test("onsite link: no raw tokens or hashes in audit logs", async () => {
   const serialized = JSON.stringify(db.auditRows);
   assert.ok(!serialized.includes(token));
   assert.ok(!serialized.includes(tokenHash));
+});
+
+test("onsite link: replacement leaves exactly one active on-site token and audits replaced", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const first = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  assert.equal(first.status, 200);
+  const firstBody = await first.json();
+  const replace = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: { replace: true, minutes: 60, version: firstBody.version } }), env);
+  assert.equal(replace.status, 200);
+  const body = await replace.json();
+  assert.equal(body.generated, true);
+  const active = [...db.qrTokens.values()].filter((t) => t.token_kind === "onsite" && !t.revoked_at);
+  assert.equal(active.length, 1);
+  assert.equal(db.auditEvents.filter((e) => e === "checkin_link.replaced").length, 1);
+  assert.equal(db.auditEvents.filter((e) => e === "checkin_link.generated").length, 1);
+});
+
+test("onsite link: failed replacement batch leaves the original token active", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const first = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  assert.equal(first.status, 200);
+  const firstToken = onsiteLinkUrlToken((await first.json()).url);
+  const firstHash = createHash("sha256").update(firstToken).digest("base64url");
+
+  db.beforeNextQrInsert = async () => {
+    const winningHash = createHash("sha256").update("winning-replacement-token").digest("base64url");
+    db.qrTokens.set(winningHash, {
+      token_hash: winningHash,
+      session_id: db.checkinSession.id,
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+      revoked_at: null,
+      token_kind: "onsite",
+    });
+  };
+
+  const replace = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: { replace: true, minutes: 60, version: firstHash } }), env);
+  assert.equal(replace.status, 409);
+  const body = await replace.json();
+  assert.equal(body.error, "checkin_link_conflict");
+  assert.equal(db.qrTokens.get(firstHash)?.revoked_at, null);
+  assert.equal(db.auditEvents.filter((e) => e === "checkin_link.replaced").length, 0);
+});
+
+test("onsite link: two replacements based on the same version yield one success and one conflict", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const gen = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  const genBody = await gen.json();
+  const originalVersion = genBody.version;
+  assert.ok(originalVersion);
+
+  // Both replacement requests target the SAME original active link version.
+  const first = await handleVms(
+    staffRequest("/api/vms/staff/checkin-link", { body: { replace: true, minutes: 60, version: originalVersion } }),
+    env,
+  );
+  const firstBody = await first.json();
+  assert.equal(first.status, 200);
+  assert.equal(firstBody.generated, true);
+  const winningVersion = firstBody.version;
+  assert.ok(winningVersion);
+
+  const second = await handleVms(
+    staffRequest("/api/vms/staff/checkin-link", { body: { replace: true, minutes: 60, version: originalVersion } }),
+    env,
+  );
+  assert.equal(second.status, 409);
+  const secondBody = await second.json();
+  assert.equal(secondBody.error, "checkin_link_conflict");
+
+  // Exactly one active on-site link remains, and it is the winning one.
+  const active = [...db.qrTokens.values()].filter((t) => t.token_kind === "onsite" && !t.revoked_at);
+  assert.equal(active.length, 1);
+  assert.equal(active[0].token_hash, winningVersion);
+  // The original (stale) version was revoked by the winning request.
+  const originalToken = [...db.qrTokens.values()].find((t) => t.token_hash === originalVersion);
+  assert.ok(originalToken && originalToken.revoked_at);
+  // The failed request did not revoke the winning link.
+  const winningToken = [...db.qrTokens.values()].find((t) => t.token_hash === winningVersion);
+  assert.equal(winningToken.revoked_at, null);
+  // Audit events reflect exactly one successful replacement plus the initial generation.
+  assert.equal(db.auditEvents.filter((e) => e === "checkin_link.replaced").length, 1);
+  assert.equal(db.auditEvents.filter((e) => e === "checkin_link.generated").length, 1);
+});
+
+test("onsite link: missing replacement version does not revoke any token", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const gen = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  assert.equal(gen.status, 200);
+  const genBody = await gen.json();
+  const originalHash = genBody.version;
+  const beforeCount = db.qrTokens.size;
+  const replace = await handleVms(
+    staffRequest("/api/vms/staff/checkin-link", { body: { replace: true, minutes: 60 } }),
+    env,
+  );
+  assert.equal(replace.status, 409);
+  const body = await replace.json();
+  assert.equal(body.error, "checkin_link_conflict");
+  const originalToken = [...db.qrTokens.values()].find((t) => t.token_hash === originalHash);
+  assert.equal(originalToken.revoked_at, null);
+  assert.equal(db.qrTokens.size, beforeCount);
+  assert.equal(db.auditEvents.filter((e) => e === "checkin_link.replaced").length, 0);
+});
+
+test("onsite link: invalid stale replacement version returns conflict", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const gen = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  assert.equal(gen.status, 200);
+  const replace = await handleVms(
+    staffRequest("/api/vms/staff/checkin-link", { body: { replace: true, minutes: 60, version: "not-a-real-token-hash" } }),
+    env,
+  );
+  assert.equal(replace.status, 409);
+  const body = await replace.json();
+  assert.equal(body.error, "checkin_link_conflict");
+  assert.equal(db.auditEvents.filter((e) => e === "checkin_link.replaced").length, 0);
+});
+
+test("onsite link: UPDATE affects one row but conditional INSERT affects zero rows rolls back", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const gen = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  const genBody = await gen.json();
+  const originalHash = genBody.version;
+  // Simulate changes() reporting zero for the conditional INSERT even though the
+  // UPDATE affected one row, forcing the NULL branch to throw and roll back.
+  db.beforeNextQrInsert = async () => {
+    db.lastChanges = 0;
+  };
+  const replace = await handleVms(
+    staffRequest("/api/vms/staff/checkin-link", { body: { replace: true, minutes: 60, version: originalHash } }),
+    env,
+  );
+  assert.equal(replace.status, 409);
+  const body = await replace.json();
+  assert.equal(body.error, "checkin_link_conflict");
+  const originalToken = [...db.qrTokens.values()].find((t) => t.token_hash === originalHash);
+  assert.equal(originalToken.revoked_at, null);
+  const active = [...db.qrTokens.values()].filter((t) => t.token_kind === "onsite" && !t.revoked_at);
+  assert.equal(active.length, 1);
+  assert.equal(active[0].token_hash, originalHash);
+  assert.equal(db.auditEvents.filter((e) => e === "checkin_link.replaced").length, 0);
+});
+
+test("onsite link: successful replacement keeps exactly one active token", async () => {
+  const db = new MockD1();
+  const env = envFor(db);
+  env.CHECKOUT_RATE_LIMITER = { limit: async () => ({ success: true }) };
+  const gen = await handleVms(staffRequest("/api/vms/staff/checkin-link", { body: {} }), env);
+  const genBody = await gen.json();
+  const replace = await handleVms(
+    staffRequest("/api/vms/staff/checkin-link", { body: { replace: true, minutes: 60, version: genBody.version } }),
+    env,
+  );
+  assert.equal(replace.status, 200);
+  const body = await replace.json();
+  assert.equal(body.generated, true);
+  const active = [...db.qrTokens.values()].filter((t) => t.token_kind === "onsite" && !t.revoked_at);
+  assert.equal(active.length, 1);
+  assert.equal(active[0].token_hash, body.version);
+  assert.equal(db.auditEvents.filter((e) => e === "checkin_link.replaced").length, 1);
 });

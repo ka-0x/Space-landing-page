@@ -3512,13 +3512,17 @@ async function staffCheckinLink(env, request, body, origin) {
   }
   const now = nowIso();
   const lifetimeMinutes = Math.min(720, Math.max(5, Number(body.minutes || 60)));
+  const replaceRequested = !!(body && (body.replace === true || (body.revoke === true && body.minutes != null)));
 
-  // Explicit, deliberate revocation/rotation requested by staff. This is the
-  // only path that revokes an active on-site token on demand.
-  if (body && body.revoke === true) {
-    await env.VMS_DB.prepare(
-      "UPDATE qr_tokens SET revoked_at=? WHERE session_id=? AND token_kind='onsite' AND revoked_at IS NULL",
-    ).bind(now, session.id).run().catch(() => {});
+  // Explicit, deliberate revocation requested by staff without replacement.
+  if (body && body.revoke === true && !replaceRequested) {
+    try {
+      await env.VMS_DB.prepare(
+        "UPDATE qr_tokens SET revoked_at=? WHERE session_id=? AND token_kind='onsite' AND revoked_at IS NULL",
+      ).bind(now, session.id).run();
+    } catch {
+      return json({ error: "checkin_link_failed" }, 500, origin);
+    }
     await audit(env, "staff", staff.id, "checkin_link.revoked", "checkin_session", session.id);
     return json({ ok: true, revoked: true }, 200, origin);
   }
@@ -3529,14 +3533,113 @@ async function staffCheckinLink(env, request, body, origin) {
     "UPDATE qr_tokens SET revoked_at=? WHERE session_id=? AND token_kind='onsite' AND revoked_at IS NULL AND expires_at<=?",
   ).bind(now, session.id, now).run().catch(() => {});
 
+  // Atomic replacement: revoke the previous active on-site token only inside the
+  // same transaction as the new insert. If generation fails, the previous token
+  // remains usable instead of leaving reception without a link.
+  // Concurrency safety: the revoke targets the EXACT active link version that
+  // this request intends to replace (by token hash). A stale request whose
+  // version was already revoked by another request revokes zero rows and
+  // receives a conflict instead of silently invalidating the newer link.
+  if (replaceRequested) {
+    const expectedVersion =
+      body && typeof body.version === "string" && body.version.trim()
+        ? body.version.trim()
+        : null;
+
+    // A replacement must target an explicit, valid active link version.
+    // Without one we cannot safely revoke anything.
+    if (!expectedVersion) {
+      const winner = await env.VMS_DB.prepare(
+        "SELECT expires_at, token_hash FROM qr_tokens WHERE session_id=? AND token_kind='onsite' AND revoked_at IS NULL AND expires_at>? LIMIT 1",
+      )
+        .bind(session.id, now)
+        .first()
+        .catch(() => null);
+      return json(
+        {
+          error: "checkin_link_conflict",
+          expiresAt: winner ? winner.expires_at : null,
+          version: winner ? winner.token_hash : null,
+        },
+        409,
+        origin,
+      );
+    }
+
+    const token = base64url(randomBytes(32));
+    const tokenHash = base64url(await sha256(token));
+    const expiresAt = addMinutes(lifetimeMinutes);
+
+    try {
+      const results = await env.VMS_DB.batch([
+        env.VMS_DB.prepare(
+          "UPDATE qr_tokens SET revoked_at=? WHERE session_id=? AND token_kind='onsite' AND token_hash=? AND revoked_at IS NULL",
+        ).bind(now, session.id, expectedVersion),
+        env.VMS_DB.prepare(
+          "INSERT INTO qr_tokens (token_hash, session_id, expires_at, token_kind) " +
+            "SELECT ?, ?, ?, 'onsite' WHERE changes() = 1 " +
+            "UNION ALL " +
+            "SELECT NULL, ?, ?, 'onsite' WHERE changes() = 0",
+        ).bind(tokenHash, session.id, expiresAt, session.id, expiresAt),
+      ]);
+      const revokedCount = Number(results?.[0]?.meta?.changes || 0);
+      const insertedCount = Number(results?.[1]?.meta?.changes || 0);
+      if (revokedCount !== 1 || insertedCount !== 1) {
+        const winner = await env.VMS_DB.prepare(
+          "SELECT expires_at, token_hash FROM qr_tokens WHERE session_id=? AND token_kind='onsite' AND revoked_at IS NULL AND expires_at>? LIMIT 1",
+        )
+          .bind(session.id, now)
+          .first()
+          .catch(() => null);
+        return json(
+          {
+            error: "checkin_link_conflict",
+            expiresAt: winner ? winner.expires_at : null,
+            version: winner ? winner.token_hash : null,
+          },
+          409,
+          origin,
+        );
+      }
+    } catch (error) {
+      const message = String(error || "");
+      if (/UNIQUE|constraint/i.test(message)) {
+        const winner = await env.VMS_DB.prepare(
+          "SELECT expires_at, token_hash FROM qr_tokens WHERE session_id=? AND token_kind='onsite' AND revoked_at IS NULL AND expires_at>? LIMIT 1",
+        )
+          .bind(session.id, now)
+          .first()
+          .catch(() => null);
+        return json(
+          {
+            error: "checkin_link_conflict",
+            expiresAt: winner ? winner.expires_at : null,
+            version: winner ? winner.token_hash : null,
+          },
+          409,
+          origin,
+        );
+      }
+      return json({ error: "checkin_link_failed" }, 500, origin);
+    }
+    await audit(env, "staff", staff.id, "checkin_link.replaced", "checkin_session", session.id);
+    const url = new URL("/visitor.html", request.url);
+    url.searchParams.set("checkin", token);
+    return json({ ok: true, generated: true, url: url.href, expiresAt, version: tokenHash }, 200, origin);
+  }
+
   // If an active, unexpired, non-revoked on-site token already exists, do not
   // revoke it and do not issue a duplicate. The server cannot reconstruct the
   // original raw token, so only metadata is returned.
   const existing = await env.VMS_DB.prepare(
-    "SELECT expires_at FROM qr_tokens WHERE session_id=? AND token_kind='onsite' AND revoked_at IS NULL AND expires_at>? LIMIT 1",
+    "SELECT expires_at, token_hash FROM qr_tokens WHERE session_id=? AND token_kind='onsite' AND revoked_at IS NULL AND expires_at>? LIMIT 1",
   ).bind(session.id, now).first().catch(() => null);
   if (existing) {
-    return json({ ok: true, existing: true, expiresAt: existing.expires_at }, 200, origin);
+    return json(
+      { ok: true, existing: true, expiresAt: existing.expires_at, version: existing.token_hash },
+      200,
+      origin,
+    );
   }
 
   // Generate a new token and attempt to insert it. The partial unique index
@@ -3567,7 +3670,7 @@ async function staffCheckinLink(env, request, body, origin) {
   await audit(env, "staff", staff.id, "checkin_link.generated", "checkin_session", session.id);
   const url = new URL("/visitor.html", request.url);
   url.searchParams.set("checkin", token);
-  return json({ ok: true, generated: true, url: url.href, expiresAt }, 200, origin);
+  return json({ ok: true, generated: true, url: url.href, expiresAt, version: tokenHash }, 200, origin);
 }
 
 async function updateSettings(env, request, body, origin) {
