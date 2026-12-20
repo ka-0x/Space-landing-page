@@ -9,7 +9,7 @@
 </head>
 <body class="staff-body">
   <main class="staff-shell">
-    <p id="vms-demo-banner" hidden style="padding:10px 14px;border-radius:8px;background:#fff2cc;color:#684d00;font-weight:700;text-align:center">
+    <p id="vms-demo-banner" class="vms-demo-banner" hidden>
       DEMO — synthetic data only · local database
     </p>
     <section class="staff-login vms-card" id="staff-login">
@@ -17,6 +17,7 @@
       <h1>Sign in to the dashboard</h1>
       <label>Username<input id="staff-username" autocomplete="username"></label>
       <label>Password<input id="staff-password" type="password" autocomplete="current-password"></label>
+      <button type="button" class="password-toggle" id="staff-password-toggle" aria-pressed="false">Show password</button>
       <button type="button" class="vms-primary" id="staff-login-button">SIGN IN</button>
       <p class="staff-warning" id="staff-login-error" role="alert" hidden></p>
     </section>
@@ -33,7 +34,21 @@
         </div>
       </header>
 
-      <section class="staff-metrics" aria-label="Occupancy summary">
+      <nav class="staff-nav" id="staff-nav" aria-label="Dashboard sections" hidden>
+        <a href="#metrics">Overview</a>
+        <a href="#staff-management" data-coordinator hidden>Staff</a>
+        <a href="#attendance-panel">Attendance</a>
+        <a href="#programme-management" data-coordinator hidden>Programmes</a>
+        <a href="#reports-panel" data-coordinator hidden>Reports</a>
+        <a href="#access-control">Access control</a>
+        <a href="#staff-registration">Registration</a>
+        <a href="#visitor-assistance">Visitors</a>
+        <a href="#staff-requests-panel">Requests</a>
+        <a href="#inside-now">Inside now</a>
+        <a href="#recent-activity">Activity</a>
+      </nav>
+
+      <section class="staff-metrics" id="metrics" aria-label="Occupancy summary">
         <article><small>Inside now</small><strong id="occupancy">0</strong></article>
         <article><small>Available</small><strong id="available">0</strong></article>
         <article><small>Visitors today</small><strong id="today">0</strong></article>
@@ -129,7 +144,7 @@
           </section>
         </section>
 
-        <section class="staff-panel staff-span" aria-labelledby="attendance-heading">
+        <section class="staff-panel staff-span" id="attendance-panel" aria-labelledby="attendance-heading">
           <h2 id="attendance-heading">My staff attendance</h2>
           <p>Clock events use server time; scheduled hours and dates use Africa/Nairobi.</p>
           <div class="staff-actions">
@@ -152,7 +167,7 @@
           <h2 id="programme-heading">Programmes and events</h2>
           <p>Create, edit and publish events. Synthetic demonstration items must be labelled “DEMO —”.</p>
           <form id="programme-form" class="staff-account-form">
-            <input id="programme-id" type="hidden">
+            <input id="programme-id" type="hidden" aria-label="Programme ID">
             <div class="staff-account-form-grid">
               <label>Title
                 <input id="programme-title" maxlength="120" required>
@@ -218,7 +233,7 @@
           <ul id="reports-audit" class="staff-request-history"></ul>
         </section>
 
-        <section class="staff-panel">
+        <section class="staff-panel" id="access-control">
           <h2>Access control</h2>
           <div class="staff-state" id="session-state">Session: loading</div>
           <div class="staff-actions">
@@ -231,6 +246,8 @@
           <label>Paused message<input id="paused-message"></label>
           <button type="button" class="vms-primary" id="save-settings">SAVE SETTINGS</button>
           <button type="button" class="vms-secondary" id="rotate-qr">OPEN QR SESSION</button>
+          <button type="button" class="vms-secondary" id="open-onsite-checkin">OPEN ON-SITE CHECK-IN</button>
+          <div id="onsite-result" aria-live="polite">No on-site link has been opened for this session yet.</div>
           <div id="coordinator-kiosk-controls" hidden>
             <label>Kiosk name<input id="kiosk-name" placeholder="Mtaani iPad"></label>
             <button type="button" class="vms-secondary" id="provision-kiosk">CREATE ONE-TIME IPAD PAIRING</button>
@@ -267,13 +284,13 @@
           <p id="staff-register-status" role="status" aria-live="polite"></p>
         </section>
 
-        <section class="staff-panel">
+        <section class="staff-panel" id="visitor-assistance">
           <h2>Visitor assistance</h2>
           <label>Search visitors<input id="visitor-search" placeholder="Name or phone"></label>
           <button type="button" class="vms-secondary" id="visitor-search-button">SEARCH</button>
           <div class="staff-table-wrap">
             <table>
-              <thead><tr><th>Name</th><th>Phone</th><th>Phone verification</th><th>Status</th><th>Action</th></tr></thead>
+              <thead><tr><th>Name</th><th>Phone</th><th>Phone verification</th><th>Status</th><th>Checkout token</th><th>Action</th></tr></thead>
               <tbody id="visitor-table"></tbody>
             </table>
           </div>
@@ -379,7 +396,7 @@
           </section>
         </section>
 
-        <section class="staff-panel staff-span">
+        <section class="staff-panel staff-span" id="inside-now">
           <h2>Inside now</h2>
           <div class="staff-table-wrap">
             <table>
@@ -389,7 +406,7 @@
           </div>
         </section>
 
-        <section class="staff-panel staff-span">
+        <section class="staff-panel staff-span" id="recent-activity">
           <h2>Recent activity</h2>
           <div class="staff-table-wrap">
             <table>
@@ -404,9 +421,6 @@
   </main>
 
   <script src="../chatbot/config.js"></script>
-  <script>
-    document.getElementById("vms-demo-banner").hidden = !window.AMERICAN_SPACES_DEMO_MODE;
-  </script>
   <script src="dashboard.bundle.js"></script>
 </body>
 </html>

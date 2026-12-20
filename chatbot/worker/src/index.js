@@ -61,16 +61,28 @@ function jsonResponse(body, status, origin) {
   return new Response(JSON.stringify(body), { status, headers });
 }
 
-function withSecurityHeaders(response) {
+function withSecurityHeaders(response, strict = false) {
+  // Capture Set-Cookie before rebuilding headers (Workers drops it on copy).
+  const setCookies = typeof response.headers.getSetCookie === "function"
+    ? response.headers.getSetCookie()
+    : [];
+  if (setCookies.length === 0) {
+    const sc = response.headers.get("set-cookie");
+    if (sc) setCookies.push(sc);
+  }
   const headers = new Headers(response.headers);
+  headers.delete("Set-Cookie");
+  for (const cookie of setCookies) {
+    headers.append("Set-Cookie", cookie);
+  }
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("X-Frame-Options", "DENY");
   headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
   headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=(), magnetometer=(), gyroscope=()");
-  headers.set(
-    "Content-Security-Policy",
-    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://american-spaces-chat-api.american-corner-mtaani.workers.dev https://american-spaces-chat-api-staging.american-corner-mtaani.workers.dev http://localhost:* http://127.0.0.1:*; frame-src https://www.google.com https://maps.google.com; frame-ancestors 'none'; base-uri 'self'; object-src 'none'",
-  );
+  const csp = strict
+    ? "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://american-spaces-chat-api.american-corner-mtaani.workers.dev https://american-spaces-chat-api-staging.american-corner-mtaani.workers.dev http://localhost:* http://127.0.0.1:*; frame-src https://www.google.com https://maps.google.com; frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
+    : "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://american-spaces-chat-api.american-corner-mtaani.workers.dev https://american-spaces-chat-api-staging.american-corner-mtaani.workers.dev http://localhost:* http://127.0.0.1:*; frame-src https://www.google.com https://maps.google.com; frame-ancestors 'none'; base-uri 'self'; object-src 'none'";
+  headers.set("Content-Security-Policy", csp);
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
@@ -325,7 +337,9 @@ export default {
       );
     }
     if (env.ASSETS && request.method === "GET") {
-      return withSecurityHeaders(await env.ASSETS.fetch(request));
+      const assetResponse = await env.ASSETS.fetch(request);
+      const strict = url.pathname === "/visitor.html" || url.pathname === "/staff/dashboard.html";
+      return withSecurityHeaders(assetResponse, strict);
     }
     if (url.pathname !== "/api/chat") {
       return withSecurityHeaders(jsonResponse({ error: "not_found" }, 404, origin));

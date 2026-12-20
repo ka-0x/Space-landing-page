@@ -67,8 +67,8 @@ test("browser security headers include a compatible CSP and permissions policy",
   );
   const csp = response.headers.get("Content-Security-Policy");
   assert.match(csp, /default-src 'self'/);
-  assert.match(csp, /script-src 'self' 'unsafe-inline'/);
-  assert.match(csp, /style-src 'self' 'unsafe-inline'/);
+  assert.match(csp, /script-src 'self'/);
+  assert.match(csp, /style-src 'self'/);
   assert.match(csp, /frame-src https:\/\/www\.google\.com/);
   assert.match(csp, /frame-ancestors 'none'/);
   assert.equal(response.headers.get("Permissions-Policy"), "camera=(), microphone=(), geolocation=(), payment=(), usb=(), magnetometer=(), gyroscope=()");

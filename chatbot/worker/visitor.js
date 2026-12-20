@@ -8,10 +8,13 @@ import {
 const base = window.AMERICAN_SPACES_VMS_API_URL || "";
 const localDemoMode = window.AMERICAN_SPACES_DEMO_MODE === true;
 const VISITOR_SESSION_STORAGE_KEY = "acmtaani.visitor-session";
+const CHECKOUT_AVAILABLE_KEY = "acmtaani.checkout-available";
 let visitorToken = "";
 let inactivityTimer;
-const qrToken = new URLSearchParams(location.search).get("qr") || "";
+const qrToken = new URLSearchParams(location.search).get("qr") || new URLSearchParams(location.search).get("checkin") || "";
 const views = ["qr-guide", "welcome", "register", "pin-setup", "returning", "status", "request", "events"];
+const demoBanner = document.getElementById("vms-demo-banner");
+if (demoBanner) demoBanner.hidden = !window.AMERICAN_SPACES_DEMO_MODE;
 
 function hasQrToken() {
   return Boolean(qrToken);
@@ -44,6 +47,7 @@ function show(view) {
 function clearVisitorState() {
   visitorToken = "";
   clearStoredVisitorSession();
+  clearStoredCheckoutToken();
   document.getElementById("register-form").reset();
   document.getElementById("pin-setup-form").reset();
   document.getElementById("return-phone").value = "";
@@ -86,6 +90,27 @@ function clearStoredVisitorSession() {
   }
 }
 
+function hasCheckoutCredential() {
+  try {
+    return sessionStorage.getItem(CHECKOUT_AVAILABLE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function setCheckoutAvailable(available) {
+  try {
+    if (available) sessionStorage.setItem(CHECKOUT_AVAILABLE_KEY, "1");
+    else sessionStorage.removeItem(CHECKOUT_AVAILABLE_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+function clearStoredCheckoutToken() {
+  setCheckoutAvailable(false);
+}
+
 async function revokeVisitorSession() {
   if (!visitorToken) return;
   try {
@@ -120,6 +145,11 @@ async function api(path, body = null, bearer = false) {
     headers: {
       "Content-Type": "application/json",
       ...(bearer && visitorToken ? { Authorization: `Bearer ${visitorToken}` } : {}),
+      ...(() => {
+        const m = document.cookie.match(/(?:^|;\s*)acmtaani-csrf=([^;]+)/);
+        const v = m ? decodeURIComponent(m[1]) : "";
+        return v ? { "X-CSRF-Token": v } : {};
+      })(),
     },
     body: body === null ? null : JSON.stringify(body),
   });
@@ -250,43 +280,86 @@ document.getElementById("visitor-events-list").addEventListener("click", async (
   }
 });
 
-async function updateKioskPairingStatus() {
-  const panel = document.getElementById("kiosk-pairing-panel");
+async function refreshCheckoutAvailability() {
   try {
-    const result = await api("/api/vms/kiosk/status");
-    panel.hidden = result.paired;
+    const result = await api("/api/vms/checkout-status");
+    setCheckoutAvailable(Boolean(result.checkoutAvailable));
   } catch {
-    panel.hidden = false;
+    // Keep the existing availability state if the check fails.
   }
 }
 
 if (!hasQrToken()) show("qr-guide");
-updateKioskPairingStatus();
+void refreshCheckoutAvailability();
 resetInactivity();
 void restoreVisitorSession();
 
-document.getElementById("kiosk-pair-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const input = document.getElementById("kiosk-pairing-code");
-  try {
-    await api("/api/vms/kiosk/pair", { pairingCode: input.value });
-    input.value = "";
-    document.getElementById("kiosk-pairing-panel").hidden = true;
-    toast("This iPad has been paired.");
-  } catch {
-    input.value = "";
-    toast("The pairing code is invalid or expired. Ask a Coordinator for a new code.");
+function setRegisterFieldError(name, message) {
+  const form = document.getElementById("register-form");
+  const input = form ? form.querySelector(`[name="${name}"]`) : null;
+  const error = document.getElementById(`register-${name}-error`);
+  if (error) {
+    error.textContent = message || "";
+    error.hidden = !message;
   }
-});
+  if (input) {
+    if (message) input.setAttribute("aria-invalid", "true");
+    else input.removeAttribute("aria-invalid");
+  }
+}
+
+function clearRegisterValidation() {
+  for (const name of ["fullName", "phone", "email", "ageGroup", "visitPurpose"]) {
+    setRegisterFieldError(name, "");
+  }
+}
+
+function validateRegisterForm(data) {
+  let valid = true;
+  clearRegisterValidation();
+  if (!String(data.fullName || "").trim()) {
+    setRegisterFieldError("fullName", "Full name is required.");
+    valid = false;
+  }
+  if (!String(data.phone || "").trim()) {
+    setRegisterFieldError("phone", "Phone number is required.");
+    valid = false;
+  }
+  if (data.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(data.email).trim())) {
+    setRegisterFieldError("email", "Enter a valid email address or leave it blank.");
+    valid = false;
+  }
+  if (!data.ageGroup) {
+    setRegisterFieldError("ageGroup", "Choose an age group.");
+    valid = false;
+  }
+  if (!data.visitPurpose) {
+    setRegisterFieldError("visitPurpose", "Choose a visit purpose.");
+    valid = false;
+  }
+  return valid;
+}
+
+for (const name of ["fullName", "phone", "email", "ageGroup", "visitPurpose"]) {
+  const field = document.querySelector(`#register-form [name="${name}"]`);
+  field?.addEventListener("input", () => setRegisterFieldError(name, ""));
+  field?.addEventListener("change", () => setRegisterFieldError(name, ""));
+}
 
 document.getElementById("register-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
+  const data = Object.fromEntries(new FormData(form).entries());
+  if (!validateRegisterForm(data)) {
+    toast("Please correct the highlighted fields.");
+    const firstInvalid = form.querySelector("[aria-invalid='true']");
+    firstInvalid?.focus();
+    return;
+  }
   if (!form.reportValidity()) {
     toast("Please complete all required fields and check your entries.");
     return;
   }
-  const data = Object.fromEntries(new FormData(form).entries());
   try {
     const result = await api("/api/vms/register", {
       fullName: data.fullName,
@@ -305,15 +378,20 @@ document.getElementById("register-form").addEventListener("submit", async (event
       document.getElementById("pin-setup-action").hidden = false;
       return;
     }
-    visitorToken = result.visitorToken;
-    storeVisitorSession(visitorToken);
     document.getElementById("register-form").reset();
+    if (result.checkoutAvailable) setCheckoutAvailable(true);
     toast("WELCOME TO AMERICAN CORNER MTAANI! Registration successful.");
-    statusFromVisit(result.checkedIn ? {
-      check_in_at: result.checkedIn.checkInAt,
-    } : null);
+    show("status");
     document.getElementById("status-title").textContent = "REGISTRATION SUCCESSFUL";
-    document.getElementById("status-message").textContent = registrationStatusMessage(result);
+    document.getElementById("status-message").textContent = registrationStatusMessage(result) +
+      (result.checkoutAvailable ? " Keep this page or device to check yourself out when leaving." : "");
+    document.getElementById("pin-setup-action").hidden = true;
+    document.getElementById("checkin-action").hidden = true;
+    document.getElementById("checkout-action").hidden = !result.checkoutAvailable;
+    document.getElementById("request-action").hidden = true;
+    document.getElementById("passkey-register").hidden = true;
+    document.getElementById("passkey-help").hidden = true;
+    document.getElementById("passkey-revoke").hidden = true;
   } catch (error) {
     if (error.error === "visitor_already_registered") {
       document.getElementById("return-phone").value = data.phone;
@@ -450,14 +528,29 @@ document.getElementById("checkin-action").addEventListener("click", async () => 
 document.getElementById("checkout-action").addEventListener("click", async () => {
   if (!window.confirm("Are you sure you want to check out?")) return;
   try {
-    await api("/api/vms/check-out", { confirmed: true }, true);
+    if (visitorToken) {
+      await api("/api/vms/check-out", { confirmed: true }, true);
+    } else if (hasCheckoutCredential()) {
+      await api("/api/vms/check-out", { confirmed: true }, false);
+    } else {
+      throw new Error("no_checkout_credential");
+    }
+    setCheckoutAvailable(false);
     show("status");
     document.getElementById("status-title").textContent = "YOU ARE CHECKED OUT";
     document.getElementById("status-message").textContent =
       "Thank you for visiting American Corner Mtaani.";
     document.getElementById("checkout-action").hidden = true;
     document.getElementById("checkin-action").hidden = true;
-  } catch {
+  } catch (error) {
+    if (
+      error?.error === "checkout_credential_revoked" ||
+      error?.error === "checkout_credential_used" ||
+      error?.error === "checkout_credential_expired" ||
+      error?.error === "invalid_checkout_credential"
+    ) {
+      clearStoredCheckoutToken();
+    }
     toast("Check-out could not be completed. Please ask reception for help.");
   }
 });
